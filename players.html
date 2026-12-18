@@ -15,7 +15,7 @@
 
     <link
         rel="stylesheet"
-        href="css/admin.css?v=1.2"
+        href="css/admin.css?v=1.3"
     >
 </head>
 
@@ -88,6 +88,32 @@
 
         </div>
 
+        <div class="player-capacity-summary">
+
+            <span>
+                Active Players:
+                <strong id="activePlayerCount">—</strong>
+            </span>
+
+            <span>
+                Inactive Players:
+                <strong id="inactivePlayerCount">—</strong>
+            </span>
+
+            <span>
+                Maximum Players:
+                <strong id="maxPlayerCount">—</strong>
+            </span>
+
+            <span>
+                Available Places:
+                <strong id="availablePlayerCount">—</strong>
+            </span>
+
+        </div>
+
+        <p id="playerPageMessage" role="status"></p>
+
     <div class="player-add-controls">
 
         <button
@@ -117,6 +143,8 @@
             <input
                 type="text"
                 id="newPlayerName"
+                maxlength="100"
+                required
             >
 
         </div>
@@ -132,6 +160,9 @@
             <input
                 type="number"
                 id="newPlayerFplId"
+                min="1"
+                max="9007199254740991"
+                step="1"
             >
 
         </div>
@@ -147,6 +178,7 @@
             <input
                 type="text"
                 id="newPlayerTeamName"
+                maxlength="100"
             >
 
         </div>
@@ -170,26 +202,11 @@
             <table id="playerManagementTable">
                 <thead>
                     <tr>
-                        <th>
-                            Player
-                        </th>
-
-                        <th>
-                            FPL Entry ID
-                        </th>
-
-                        <th>
-                            FPL Team Name
-                        </th>
-
-                        <th>
-                            Status
-                        </th>
-
-                        <th>
-                        </th>
-                        <th>
-                        </th>
+                        <th>Player</th>
+                        <th>FPL Entry ID</th>
+                        <th>FPL Team Name</th>
+                        <th>Status</th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
 
@@ -207,11 +224,10 @@
         SCRIPTS
         ================================== -->
 
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="js/supabase.js?v=1.2"></script>
-    <script src="js/admin-common.js?v=1.2"></script>
-    <script src="js/admin-data.js?v=1.2"></script>
-    <script src="js/players.js?v=1.2"></script>
+    <script src="js/api.js?v=1.3"></script>
+    <script src="js/admin-common.js?v=1.3"></script>
+    <script src="js/admin-data.js?v=1.3"></script>
+    <script src="js/players.js?v=1.3"></script>
 
 </body>
 

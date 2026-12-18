@@ -131,15 +131,11 @@ async function getPlayers() {
 
     console.log("admin-data.js: getPlayers Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("players")
-            .select(`id, name`)
-            .order("name");
-    if (error)
-        throw error;
+    const data = await apiGet("/players");
 
-    return data;
+    return data.sort(
+        (a, b) => a.name.localeCompare(b.name)
+    );
 }
 
 async function getSeasonById(seasonId) {
@@ -344,19 +340,24 @@ async function saveGameweekScore(seasonId, playerId, gameweek, adjustment, note)
         throw error;
 }
 
-async function saveSeasonPlayer(seasonPlayerId, fplEntryId, fplTeamName, active) {
+async function saveSeasonPlayer(
+    seasonId,
+    seasonPlayerId,
+    fplEntryId,
+    fplTeamName,
+    active
+) {
 
     console.log("admin-data.js: saveSeasonPlayer Called");
 
-    const {error} =
-        await supabaseClient
-            .from("season_players")
-            .update({fpl_entry_id: fplEntryId,
-                    fpl_team_name: fplTeamName,
-                    active: active})
-            .eq("id", seasonPlayerId);
-    if (error)
-        throw error;
+    return await apiPatch(
+        `/seasons/${seasonId}/players/${seasonPlayerId}`,
+        {
+            fpl_entry_id: fplEntryId,
+            fpl_team_name: fplTeamName,
+            active: active
+        }
+    );
 }
 
 async function upsertPlayerSeasonScores(scoreRows) {
@@ -501,68 +502,21 @@ async function copySeasonPlayers(targetSeasonId) {
 
 }
 
-async function addPlayerToSeason(seasonId, name, fplEntryId, fplTeamName) {
+async function addPlayerToSeason(
+    seasonId,
+    name,
+    fplEntryId,
+    fplTeamName
+) {
 
     console.log("admin-data.js: addPlayerToSeason Called");
 
-    const {data: existingPlayer, error: existingError} =
-        await supabaseClient
-            .from("players")
-            .select(`id, name`)
-            .eq("name", name)
-            .maybeSingle();
-    if (existingError)
-        throw existingError;
-
-    let playerId;
-
-    if (existingPlayer) {
-        playerId = existingPlayer.id;
-    }
-    else {
-        const {data: newPlayer, error: playerError} =
-            await supabaseClient
-                .from("players")
-                .insert({name: name})
-                .select(`id, name`)
-                .single();
-        if (playerError)
-            throw playerError;
-
-        playerId = newPlayer.id;
-    }
-
-    // ==========================================
-    // PLAYER ALREADY EXISTS
-    // ==========================================
-    const {data: existingSeasonPlayer, error: seasonPlayerError} =
-        await supabaseClient
-            .from("season_players")
-            .select("id")
-            .eq("season_id", seasonId)
-            .eq("player_id", playerId)
-            .maybeSingle();
-    if (seasonPlayerError)
-        throw seasonPlayerError;
-
-    if (existingSeasonPlayer) {
-        throw new Error("Player is already assigned to this season.");
-    }
-
-    // ==========================================
-    // ADD TO SEASON
-    // ==========================================
-
-    const {error} =
-        await supabaseClient
-            .from("season_players")
-            .insert({season_id: seasonId,
-                player_id: playerId,
-                fpl_entry_id: fplEntryId,
-                fpl_team_name: fplTeamName,
-                active: true,
-                display_order: 999
-            });
-    if (error)
-        throw error;
+    return await apiPost(
+        `/seasons/${seasonId}/players`,
+        {
+            name: name,
+            fpl_entry_id: fplEntryId,
+            fpl_team_name: fplTeamName
+        }
+    );
 }

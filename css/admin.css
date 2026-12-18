@@ -904,6 +904,32 @@ button:disabled {
     line-height: 1.5;
 }
 
+/* ================= PLAYER CAPACITY SUMMARY ================= */
+
+.player-capacity-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    padding: 12px 0;
+    margin-bottom: 12px;
+}
+
+.player-capacity-summary span {
+    white-space: nowrap;
+}
+
+.player-capacity-summary strong {
+    margin-left: 4px;
+}
+
+#playerPageMessage:empty {
+    display: none;
+}
+
+#playerPageMessage {
+    margin: 10px 0;
+}
+
 /* =============================== SEASONS PAGE - MOBILE =============================== */
 
 @media (max-width: 700px) {
