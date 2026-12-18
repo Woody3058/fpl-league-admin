@@ -1,30 +1,71 @@
 
+/*
+ * FPL League - Admin Common Functions
+ */
+
+// ==================== AUTHENTICATION ====================
+
 async function requireLogin() {
 
     console.log("admin-common.js: requireLogin Called");
 
-    const {data, error} = await supabaseClient.auth.getSession();
+    try {
 
-    if (error) {
-        console.error("Session error:", error);
-        window.location.href = "index.html";
+        await apiGetSession();
+
+        return true;
+
+    } catch (error) {
+
+        console.error("Session check failed:", error);
+
+        window.location.replace("index.html");
+
         return false;
+
     }
 
-    if (!data.session) {window.location.href = "index.html";
-        return false;
-    }
-    return true;
 }
+
+
+// ======================== LOGOUT ========================
 
 async function logout() {
 
     console.log("admin-common.js: logout Called");
 
-    await supabaseClient.auth.signOut();
+    const button = document.getElementById("logoutButton");
 
-    window.location.href = "index.html";
+    if (button) {
+
+        button.disabled = true;
+
+    }
+
+    try {
+
+        await apiLogout();
+
+        window.location.replace("index.html");
+
+    } catch (error) {
+
+        console.error("Logout failed:", error);
+
+        alert("Unable to sign out. Please try again.");
+
+    } finally {
+
+        if (button) {
+
+            button.disabled = false;
+
+        }
+
+    }
+
 }
+
 
 function setupLogout() {
 
@@ -36,7 +77,11 @@ function setupLogout() {
         return;
 
     button.addEventListener("click", logout);
+
 }
+
+
+// ====================== NAVIGATION ======================
 
 function setActiveNavigation(page) {
 
@@ -57,14 +102,19 @@ function setActiveNavigation(page) {
 
     Object.values(links)
         .forEach(link => {
-                if (link) {
-                    link.classList.remove("admin-nav-active");
-                }
+
+            if (link) {
+
+                link.classList.remove("admin-nav-active");
+
             }
-        );
+
+        });
 
     if (links[page]) {
+
         links[page].classList.add("admin-nav-active");
+
     }
 
 }

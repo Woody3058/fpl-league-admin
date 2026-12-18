@@ -172,9 +172,27 @@
                 <input
                     type="number"
                     id="currentGameweek"
-                    value="0"
+                    value="1"
                     min="0"
                     max="50"
+                >
+
+            </div>
+
+            <div class="form-row">
+
+                <label for="maxPlayers">
+                    Maximum Players
+                </label>
+
+                <input
+                    type="number"
+                    id="maxPlayers"
+                    value="30"
+                    min="1"
+                    max="2147483647"
+                    step="1"
+                    required
                 >
 
             </div>
@@ -187,6 +205,90 @@
                 </button>
 
         </section>
+
+
+
+        <section
+            id="seasonEditSection"
+            class="season-create-section"
+            hidden
+        >
+
+            <h3>Edit Season Settings</h3>
+
+            <input
+                type="hidden"
+                id="editSeasonId"
+            >
+
+            <div class="form-row">
+
+                <label for="editSeasonName">
+                    Season Name
+                </label>
+
+                <input
+                    type="text"
+                    id="editSeasonName"
+                    maxlength="100"
+                    required
+                >
+
+            </div>
+
+            <div class="form-row">
+
+                <label for="editCurrentGameweek">
+                    Current Gameweek
+                </label>
+
+                <input
+                    type="number"
+                    id="editCurrentGameweek"
+                    min="0"
+                    max="38"
+                    step="1"
+                    required
+                >
+
+                <label for="editMaxPlayers">
+                    Maximum Players
+                </label>
+
+                <input
+                    type="number"
+                    id="editMaxPlayers"
+                    min="1"
+                    max="2147483647"
+                    step="1"
+                    required
+                >
+
+            </div>
+
+            <p id="editSeasonCapacity"></p>
+
+            <button
+                id="saveSeasonSettingsButton"
+                type="button"
+            >
+                Save Settings
+            </button>
+
+            <button
+                id="cancelSeasonSettingsButton"
+                type="button"
+            >
+                Cancel
+            </button>
+
+            <div id="seasonEditMessage"></div>
+
+        </section>
+
+
+
+
 
         <section>
 
@@ -211,6 +313,10 @@
 
                             <th>
                                 Current GW
+                            </th>
+
+                            <th>
+                                Players
                             </th>
 
                             <th>
@@ -239,11 +345,10 @@
         SCRIPTS
         ================================== -->
 
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="js/supabase.js?v=1.2"></script>
-    <script src="js/admin-common.js?v=1.2"></script>
-    <script src="js/admin-data.js?v=1.2"></script>
-    <script src="js/seasons.js?v=1.2"></script>
+    <script src="js/api.js?v=1.3"></script>
+    <script src="js/admin-common.js?v=1.3"></script>
+    <script src="js/admin-data.js?v=1.3"></script>
+    <script src="js/seasons.js?v=1.3"></script>
 
 </body>
 

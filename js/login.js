@@ -1,48 +1,86 @@
 
 const loginForm = document.getElementById("loginForm");
 const loginError = document.getElementById("loginError");
+const loginButton = loginForm.querySelector('button[type="submit"]');
+
 
 // ================ CHECK EXISTING SESSION ================
 
 async function checkExistingLogin() {
 
-    const {data, error} = 
-        await supabaseClient.auth.getSession();
-    if (error) {
-        console.error("Session error:", error);
-        return;
+    console.log("login.js: checkExistingLogin Called");
+
+    try {
+
+        await apiGetSession();
+
+        window.location.replace("scores.html");
+
+    } catch (error) {
+
+        if (error.status === 401) {
+
+            return;
+
+        }
+
+        console.error("Session check failed:", error);
+
+        loginError.textContent =
+            "Unable to verify session. Please try again.";
+
     }
 
-    if (data.session) {
-        window.location.href = "scores.html";
-    }
 }
+
 
 // ======================== LOGIN =========================
 
 loginForm.addEventListener("submit", async event => {
-        event.preventDefault();
-        loginError.textContent = "";
 
-        const email = document.getElementById("email").value.trim();
-        const password = document.getElementById("password").value;
+    event.preventDefault();
 
-        const {error} =
-            await supabaseClient.auth
-                .signInWithPassword({
-                    email: email,
-                    password: password
-                });
-        if (error) {
-            console.error("Login failed:", error);
+    loginError.textContent = "";
 
-            loginError.textContent = error.message;
-            return;
-        }
+    const username =
+        document.getElementById("username").value.trim();
 
-        window.location.href = "scores.html";
+    const password =
+        document.getElementById("password").value;
+
+    loginButton.disabled = true;
+    loginButton.textContent = "Signing In...";
+
+    try {
+
+        await apiLogin(username, password);
+
+        // Confirm that the browser accepted the session cookie.
+
+        await apiGetSession();
+
+        window.location.replace("scores.html");
+
+    } catch (error) {
+
+        console.error("Login failed:", error.status || "Request error");
+
+        loginError.textContent =
+            error instanceof ApiError
+                ? error.message
+                : "Unable to connect to the server. Please try again.";
+
+    } finally {
+
+        document.getElementById("password").value = "";
+
+        loginButton.disabled = false;
+        loginButton.textContent = "Sign In";
+
     }
-);
+
+});
+
 
 // ======================== START =========================
 

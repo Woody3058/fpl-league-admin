@@ -1,89 +1,68 @@
 
+// ====================== DATA MAPPING ======================
+
+function mapAdminSeason(row) {
+
+    return {
+        id: row.id,
+        seasonCode: row.season_code,
+        name: row.name,
+        totalGameweeks: row.total_gameweeks,
+        currentGameweek: row.current_gameweek,
+        active: row.active,
+        maxPlayers: row.max_players,
+        activePlayerCount: row.active_player_count,
+        scores_last_imported_at: row.scores_last_imported_at,
+        captains_last_imported_at: row.captains_last_imported_at
+    };
+
+}
+
+function mapAdminSeasonPlayer(row) {
+
+    return {
+        ...row,
+        players: {
+            id: row.player_id,
+            name: row.name
+        }
+    };
+
+}
+
 // ====================== READ TABLES ======================
 
 async function getAllSeasons() {
 
     console.log("admin-data.js: getAllSeasons Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("seasons")
-            .select(`
-                id,
-                season_code,
-                name,
-                total_gameweeks,
-                current_gameweek,
-                active
-            `)
-            .order("id", {ascending: false});
-    if (error)
-        throw error;
+    const data = await apiGet("/seasons");
 
-    return data.map(row => ({
-            id: row.id,
-            seasonCode: row.season_code,
-            name: row.name,
-            totalGameweeks: row.total_gameweeks,
-            currentGameweek: row.current_gameweek,
-            active: row.active
-        })
-    );
+    return data
+        .map(mapAdminSeason)
+        .sort((a, b) => b.id - a.id);
+
 }
+
 
 async function getSeason(seasonId) {
 
     console.log("admin-data.js: getSeason Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("seasons")
-            .select(`
-                id,
-                season_code,
-                name,
-                total_gameweeks,
-                current_gameweek,
-                active
-            `)
-            .eq("id", seasonId)
-            .single();
-    if (error)
-        throw error;
+    const data = await apiGet(`/seasons/${seasonId}`);
 
-    return {
-        id: data.id,
-        seasonCode: data.season_code,
-        name: data.name,
-        totalGameweeks: data.total_gameweeks,
-        currentGameweek: data.current_gameweek,
-        active: data.active
-    };
+    return mapAdminSeason(data);
+
 }
+
 
 async function getActiveSeason() {
 
     console.log("admin-data.js: getActiveSeason Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("seasons")
-            .select("*")
-            .eq("active", true)
-            .single();
-    if (error)
-        throw error;
+    const data = await apiGet("/seasons/active");
 
-    return {
-        id: data.id,
-        name: data.name,
-        seasonCode: data.season_code,
-        totalGameweeks: data.total_gameweeks,
-        currentGameweek: data.current_gameweek,
-        active: data.active,
-        scores_last_imported_at: data.scores_last_imported_at,
-        captains_last_imported_at: data.captains_last_imported_at
-        };
+    return mapAdminSeason(data);
 
 }
 
@@ -91,53 +70,33 @@ async function getSeasonPlayers(seasonId) {
 
     console.log("admin-data.js: getSeasonPlayers Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("season_players")
-            .select(`
-                id,
-                player_id,
-                fpl_entry_id,
-                fpl_team_name,
-                active,
-                display_order,
-                players (id, name)
-            `)
-            .eq("season_id", seasonId)
-            .eq("active",true)
-            .order("display_order");
-    if (error)
-        throw error;
+    const data = await apiGet(
+        `/seasons/${seasonId}/players?active_only=true`
+    );
 
-    return data;
+    return data
+        .map(mapAdminSeasonPlayer)
+        .sort((a, b) =>
+            (a.display_order ?? Infinity) -
+            (b.display_order ?? Infinity)
+        );
+
 }
 
 async function getAllSeasonPlayers(seasonId) {
 
     console.log("admin-data.js: getAllSeasonPlayers Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("season_players")
-            .select(`
-                id,
-                player_id,
-                fpl_entry_id,
-                fpl_team_name,
-                active,
-                players (id, name)
-            `)
-            .eq("season_id", seasonId);
-    if (error)
-        throw error;
-
-    return data.sort((a, b) => {
-        const nameA = a.players?.name ?? "";
-        const nameB = b.players?.name ??"";
-
-            return nameA.localeCompare(nameB);
-        }
+    const data = await apiGet(
+        `/seasons/${seasonId}/players?active_only=false`
     );
+
+    return data
+        .map(mapAdminSeasonPlayer)
+        .sort((a, b) =>
+            a.players.name.localeCompare(b.players.name)
+        );
+
 }
 
 async function getGameweekScores(seasonId, gameweek) {
@@ -158,107 +117,14 @@ async function getGameweekScores(seasonId, gameweek) {
 
 async function setupCompetitionPeriods(seasonId) {
 
-    console.log("admin-data.js: setupCompetitionPeriods Called", seasonId);
+    console.log("admin-data.js: setupCompetitionPeriods Called");
 
-    // ==========================================
-    // CHECK EXISTING PERIODS
-    // ==========================================
+    const result = await apiPost(
+        `/seasons/${seasonId}/periods/generate`
+    );
 
-    const {data: existingPeriods, error: existingError} =
-        await supabaseClient
-            .from("competition_periods")
-            .select(`id, period_number`)
-            .eq("season_id", seasonId);
-    if (existingError)
-        throw existingError;
+    return result.created_count;
 
-    if (existingPeriods && existingPeriods.length > 0) {
-        throw new Error(`This season already has ${existingPeriods.length} competition period(s).`);
-    }
-
-    // ==========================================
-    // BUILD STANDARD PERIODS
-    // ==========================================
-
-    const periods = [
-        {
-            period_number: 1,
-            name: "Period 1",
-            start_gameweek: 1,
-            end_gameweek: 4
-        },
-        {
-            period_number: 2,
-            name: "Period 2",
-            start_gameweek: 5,
-            end_gameweek: 8
-        },
-        {
-            period_number: 3,
-            name: "Period 3",
-            start_gameweek: 9,
-            end_gameweek: 12
-        },
-        {
-            period_number: 4,
-            name: "Period 4",
-            start_gameweek: 13,
-            end_gameweek: 16
-        },
-        {
-            period_number: 5,
-            name: "Period 5",
-            start_gameweek: 17,
-            end_gameweek: 20
-        },
-        {
-            period_number: 6,
-            name: "Period 6",
-            start_gameweek: 21,
-            end_gameweek: 24
-        },
-        {
-            period_number: 7,
-            name: "Period 7",
-            start_gameweek: 25,
-            end_gameweek: 28
-        },
-        {
-            period_number: 8,
-            name: "Period 8",
-            start_gameweek: 29,
-            end_gameweek: 32
-        },
-        {
-            period_number: 9,
-            name: "Period 9",
-            start_gameweek: 33,
-            end_gameweek: 36
-        },
-        {
-            period_number: 10,
-            name: "Period 10",
-            start_gameweek: 37,
-            end_gameweek: 38
-        }
-    ];
-
-    // Add season ID to every record
-
-    const records = periods.map(period => ({season_id: seasonId,...period}));
-
-    // ==========================================
-    // INSERT PERIODS
-    // ==========================================
-
-    const {error} =
-        await supabaseClient
-            .from("competition_periods")
-            .insert(records);
-    if (error)
-        throw error;
-
-    return records.length;
 }
 
 async function getPlayers() {
@@ -280,69 +146,38 @@ async function getSeasonById(seasonId) {
 
     console.log("admin-data.js: getSeasonById Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("seasons")
-            .select(`
-                id,
-                name,
-                total_gameweeks,
-                current_gameweek,
-                active
-            `)
-            .eq("id", seasonId)
-            .single();
-    if (error)
-        throw error;
+    return await apiGet(`/seasons/${seasonId}`);
 
-    return data;
 }
 
 async function getActivePlayerCount(seasonId) {
 
     console.log("admin-data.js: getActivePlayerCount Called");
 
-    const {count, error} =
-        await supabaseClient
-            .from("season_players")
-            .select("id", {count: "exact", head: true})
-            .eq("season_id", seasonId)
-            .eq("active", true);
-    if (error)
-        throw error;
+    const season = await getSeasonById(seasonId);
 
-    return count ?? 0;
+    return season.active_player_count;
+
 }
 
 async function getCompetitionPeriods(seasonId) {
 
     console.log("admin-data.js: getCompetitionPeriods Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("competition_periods")
-            .select(`period_number, start_gameweek, end_gameweek`)
-            .eq("season_id", seasonId)
-            .order("period_number");
-    if (error)
-        throw error;
+    const data = await apiGet(`/seasons/${seasonId}/periods`);
 
-    return data ?? [];
+    return data.sort(
+        (a, b) => a.period_number - b.period_number
+    );
+
 }
 
 async function checkCompetitionPeriods(seasonId) {
 
     console.log("admin-data.js: checkCompetitionPeriods Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("competition_periods")
-            .select("period_number")
-            .eq("season_id", seasonId);
-        if (error)
-            throw error;
+    return await getCompetitionPeriods(seasonId);
 
-    return data ?? [];
 }
 
 async function getSeasonChips(seasonId) {
@@ -576,11 +411,29 @@ async function savePrizeSettings(seasonId, settings) {
 
 async function activateSeason(seasonId) {
 
-    const {error} =
-        await supabaseClient
-            .rpc("activate_season", {target_season_id:seasonId});
-    if (error)
-        throw error;
+    console.log("admin-data.js: activateSeason Called");
+
+    await apiPost(`/seasons/${seasonId}/activate`);
+
+}
+
+async function updateSeason(
+    seasonId,
+    seasonName,
+    maxPlayers,
+    currentGameweek
+) {
+
+    console.log("admin-data.js: updateSeason Called");
+
+    return await apiPatch(
+        `/seasons/${seasonId}`,
+        {
+            name: seasonName,
+            max_players: maxPlayers,
+            current_gameweek: currentGameweek
+        }
+    );
 }
 
 // ================ SCORES AND CAPTAIN IMPORT ===================
@@ -616,87 +469,36 @@ async function updateCaptainData(captainName, captainPoints, captainMultiplier, 
 
 // =================== INSERT INTO TABLES =======================
 
-async function createSeason(seasonCode, seasonName, totalGameweeks, currentGameweek) {
+async function createSeason(
+    seasonCode,
+    seasonName,
+    totalGameweeks,
+    currentGameweek,
+    maxPlayers = 30
+) {
 
     console.log("admin-data.js: createSeason Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("seasons")
-            .insert({
-                season_code: seasonCode,
-                name: seasonName,
-                total_gameweeks: totalGameweeks,
-                current_gameweek: currentGameweek,
-                active: false})
-            .select()
-            .single();
-    if (error)
-        throw error;
+    return await apiPost("/seasons", {
+        season_code: seasonCode,
+        name: seasonName,
+        total_gameweeks: totalGameweeks,
+        current_gameweek: currentGameweek,
+        max_players: maxPlayers
+    });
 
-    return data;
 }
 
 async function copySeasonPlayers(targetSeasonId) {
 
     console.log("admin-data.js: copySeasonPlayers Called");
 
-    // ==========================================
-    // GET ACTIVE SEASON
-    // ==========================================
+    const result = await apiPost(
+        `/seasons/${targetSeasonId}/players/copy-from-active`
+    );
 
-    const activeSeason =  await getAdminActiveSeason();
+    return result.copied_count;
 
-    if (activeSeason.id === targetSeasonId) {
-        throw new Error("Cannot copy players to the active season.");
-    }
-
-    // ==========================================
-    // GET ACTIVE SEASON PLAYERS
-    // ==========================================
-
-    const sourcePlayers = await getSeasonPlayers(activeSeason.id);
-
-    if (!sourcePlayers ||  sourcePlayers.length === 0) {
-        throw new Error("The active season has no players to copy.");
-    }
-
-    // ==========================================
-    // CHECK TARGET SEASON PLAYERS
-    // ==========================================
-
-    const targetPlayers = await getAllSeasonPlayers(targetSeasonId);
-
-    if (targetPlayers.length > 0) {
-        throw new Error("The target season already contains players.");
-    }
-
-    // ==========================================
-    // BUILD NEW RECORDS
-    // ==========================================
-
-    const records = sourcePlayers.map(player => ({
-                season_id: targetSeasonId,
-                player_id: player.player_id,
-                fpl_entry_id: player.fpl_entry_id,
-                fpl_team_name: player.fpl_team_name,
-                active: true,
-                display_order: player.display_order ?? 999
-            })
-        );
-
-    // ==========================================
-    // INSERT
-    // ==========================================
-
-    const {error} =
-        await supabaseClient
-            .from("season_players")
-            .insert(records);
-    if (error)
-        throw error;
-
-    return records.length;
 }
 
 async function addPlayerToSeason(seasonId, name, fplEntryId, fplTeamName) {
