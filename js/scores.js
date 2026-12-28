@@ -1,1244 +1,3026 @@
+
+// ====================== PAGE STATE ======================
+
 let scorePageSeason = null;
 let scorePagePlayers = [];
-let fplPlayerLookup = {};
-let currentGameweek = 0;
-let currentSeasonId = 0;
-let selectedGameweek = 0;
 
-// =========================== STARTUP ===========================
+let selectedGameweek = null;
 
-async function startupScores() {
+let gameweekScores = [];
+let gameweekChips = [];
 
-    console.log("scores.js: startupScores Called");
+let scoreRequestId = 0;
+let scoreLoading = false;
+let scoreDataLoaded = false;
+let scoreSaving = false;
 
-    const loggedIn = await requireLogin();
+const dirtyScoreRows = new Set();
 
-    if (!loggedIn)
-        return;
+// ====================== IMPORT JOB STATE ======================
 
-    setActiveNavigation("scores");
-    setupLogout();
+let activeImportJob = null;
 
-    try {
-        // Get data from Supabase tables and populate the page
-        scorePageSeason = await getActiveSeason();
-        currentGameweek = Number(scorePageSeason.currentGameweek)
-        currentSeasonId = scorePageSeason.id
-        scorePagePlayers = await getSeasonPlayers(currentSeasonId);
+let scoreImportPreview = null;
+let captainImportPreview = null;
 
-        console.log(currentGameweek);
+let importSubmitting = false;
+let importMonitoring = false;
+let importStateReady = false;
 
-        populateGameweekSelector(scorePageSeason);
-        renderImportTimestamps(scorePageSeason);
-        await loadScores(scorePageSeason.currentGameweek);
+const IMPORT_POLL_INTERVAL_MS = 1000;
+const IMPORT_RETRY_INTERVAL_MS = 5000;
 
-        document.getElementById("scoreSeasonName").textContent = scorePageSeason.name;
-        document.getElementById("gameweekSelector").addEventListener("change", event => {loadScores(Number(event.target.value));});
-        document.getElementById("importFplButton").addEventListener("click", handleFplImport);
-        document.getElementById("importCaptainDataButton").addEventListener("click", handleCaptainImport);
+let importPollTimer = null;
+let importMonitorGeneration = 0;
 
-        console.log("Scores page started successfully.");
-    }
-    catch(error) {
-        console.error("Scores page startup failed:", error);
-    }
-}
+// ====================== IMPORT HISTORY STATE ======================
 
-// ====================== GAMEWEEK SELECTOR ======================
+const IMPORT_HISTORY_LIMIT = 20;
 
-function populateGameweekSelector(season) {
+let importHistoryLoading = false;
+let importHistoryJobs = [];
 
-    console.log("scores.js: populateGameweekSelector Called");
+let importResultLoading = false;
+let scoreSessionExpired = false;
 
-    const selector = document.getElementById("gameweekSelector");
+// ====================== INITIALISATION ======================
 
-    selector.innerHTML = "";
+document.addEventListener("DOMContentLoaded", initialiseScoresPage);
 
-    for (let gw = 1; gw <= season.totalGameweeks; gw++) {
 
-        const option = document.createElement("option");
-
-        option.value = gw;
-        option.textContent = `GW${gw}`;
-
-        if (gw === season.currentGameweek) {
-            option.selected = true;
-        }
-
-        selector.appendChild(option);
-    }
-}
-
-// ================ LOAD SELECTED GAMEWEEK SCORES ================
-
-async function loadScores(gameweek) {
-
-    console.log("scores.js: loadScores Called");
-
-    selectedGameweek = gameweek;
+async function initialiseScoresPage() {
 
     try {
-        const scoreData = await getGameweekScores(currentSeasonId, gameweek);
 
-        renderScores(scorePagePlayers, scoreData, gameweek);
-        await updateDataPanels(currentSeasonId, gameweek, scoreData);
-    }
-    catch(error) {console.error("Unable to load scores:", error);
-    }
-
-    document.getElementById("importCaptainDataButton").textContent = `Update Captains for GW${selectedGameweek}`;
-}
-
-// ===================== RENDER SCORES TABLE =====================
-
-function renderScores(seasonPlayers, scoreData, gameweek) {
-
-    console.log("scores.js: renderScores Called");
-
-    const tbody = document.querySelector("#scoreManagementTable tbody");
-
-    tbody.innerHTML = "";
-
-    const sortedPlayers = [...seasonPlayers].sort((a, b) => {
-        const scoreA = scoreData.find(row => row.player_id === a.player_id);
-        const scoreB = scoreData.find(row => row.player_id === b.player_id);
-
-        const pointsA = Number(scoreA?.fpl_points) || 0;
-        const pointsB = Number(scoreB?.fpl_points) || 0;
-
-        return pointsB - pointsA || a.players.name.localeCompare(b.players.name);
-    });
-
-    sortedPlayers.forEach(player => {const score = scoreData.find(row => row.player_id === player.player_id);
-
-            const fplPoints = Number(score?.fpl_points) || 0;
-            const adjustment = Number(score?.adjustment) || 0;
-            const total = fplPoints + adjustment;
-            const row = document.createElement("tr");
-
-            if (adjustment !== 0) {
-                row.classList.add("score-adjusted-row");
-            }
-
-            row.innerHTML = `
-                <td>
-                    <strong>
-                        ${player.players?.name ?? "Unknown"}
-                    </strong>
-                </td>
-
-                <td class="score-fpl">
-                    ${fplPoints}
-                </td>
-
-                <td>
-                    <input
-                        type="number"
-                        class="score-adjustment"
-                        data-player-id="${player.player_id}"
-                        value="${adjustment}"
-                    >
-                </td>
-
-                <td class="score-total">
-                    ${total}
-                </td>
-
-                <td>
-                    <input
-                        type="text"
-                        class="score-note"
-                        data-player-id="${player.player_id}"
-                        value="${score?.note ?? ""}"
-                        placeholder="Optional note"
-                    >
-                </td>
-
-                <td>
-                    <button
-                        class="save-score-button"
-                        data-player-id="${player.player_id}"
-                        data-gameweek="${gameweek}"
-                    >
-                        Save
-                    </button>
-                </td>
-            `;
-
-            tbody.appendChild(row);
-        }
-    );
-
-    document.querySelectorAll(".save-score-button").forEach(button => {
-                button.addEventListener("click", () => {saveScore(Number(button.dataset.playerId), Number(button.dataset.gameweek));});
-            }
-        );
-}
-
-// ===================== UPDATE DATA PANELS ======================
-
-async function updateDataPanels(seasonId, gameweek, scores) {
-
-    console.log("scores.js: updateDataPanels Called");
-
-    chips = await getGameweekChips(seasonId, gameweek);    
-
-    const totalPlayers = scorePagePlayers.length;
-    const scoreCount =  scores.filter(score => score.fpl_points !== null).length;
-    const captainPlayerIds = new Set(scores.filter(score => score.captain_name && score.captain_multiplier !== null).map(score => score.player_id));
-    const captainCount = captainPlayerIds.size;
-    const chipCount = chips.length;
-    const missingCaptainPlayers = scorePagePlayers.filter(player => !captainPlayerIds.has(player.player_id));
-    const missingCaptainNames = missingCaptainPlayers.map(player => player.players?.name ?? `Player ${player.player_id}`);
-
-    document.getElementById("gameweekScoreStatus").textContent = `${scoreCount} / ${totalPlayers} ${scoreCount === totalPlayers ? "✓" : "⚠"}`;
-
-    const captainStatusElement = document.getElementById("gameweekCaptainStatus");
-    const captainMissingElement = document.getElementById("gameweekCaptainMissing");
-
-    captainStatusElement.textContent = `${captainCount} / ${totalPlayers} ${captainCount === totalPlayers ? "✓" : "⚠"}`;
-
-    if (missingCaptainNames.length > 0) {
-        captainMissingElement.textContent = `Missing: ${missingCaptainNames.join(", ")}`;
-    }
-    else {
-        captainMissingElement.textContent = "";
-    }
-
-    document.getElementById("gameweekChipStatus").textContent = chipCount;
-}
-
-// ===================== SAVE MODIFIED SCORE =====================
-
-async function saveScore(playerId, gameweek) {
-
-    console.log("scores.js: saveScore Called");
-
-    const adjustmentInput = document.querySelector(`.score-adjustment[data-player-id="${playerId}"]`);
-    const noteInput = document.querySelector(`.score-note[data-player-id="${playerId}"]`);
-
-    if (!adjustmentInput || !noteInput) {
-        console.error("Score inputs not found for player:", playerId);
-        return;
-    }
-
-    const adjustment = Number(adjustmentInput.value) || 0;
-    const note = noteInput.value.trim();
-
-    try {
-        await saveGameweekScore(currentSeasonId, playerId, gameweek, adjustment, note || null);
-
-        console.log("Score saved successfully.");
-
-        await loadScores(gameweek);
-    }
-    catch(error) {
-        console.error("Unable to save score:", error);
-        alert("Unable to save score.");
-    }
-}
-
-// ======================== IMPORT SCORES ========================
-
-async function handleFplImport() {
-
-    console.clear();
-    console.log("scores.js: handleFplImport Called");
-
-    const button = document.getElementById("importFplButton");
-
-    button.disabled = true;
-
-    button.innerHTML = `
-        <span
-            class="fpl-spinner"
-        ></span>
-        Importing...
-    `;
-
-    showImportStatus();
-
-    document.getElementById("fplImportStatusTitle").textContent = "FPL Score Import";
-
-    try {
-
-        // ==========================================
-        // GET CURRENT FPL GAMEWEEK
-        // ==========================================
-
-        const lookupResult = await supabaseClient.functions.invoke("fpl-history", {
-            body: {requestType: "currentGameweek"}
-        });
-
-        if (lookupResult.error)
-            throw lookupResult.error;
-
-        const currentGameweek = Number(lookupResult.data.currentGameweek);
-
-        console.log("FPL current gameweek:", currentGameweek);
-
-        if (currentGameweek > 0) {
-            const {error: gameweekUpdateError} = await supabaseClient
-                .from("seasons")
-                .update({current_gameweek: currentGameweek})
-                .eq("id", scorePageSeason.id);
-
-            if (gameweekUpdateError)
-                throw gameweekUpdateError;
-
-            scorePageSeason.current_gameweek = currentGameweek;
-        }
-
-        // ==========================================
-        // IMPORT PLAYER SCORES
-        // ==========================================
-
-
-
-
-        
-        const result = await importAllFplPlayers();
-
-        if (!result)
-            return;
-
-        if (result.gameweekError) {
-            updateImportSummary("Import stopped — no active FPL gameweek.");
+        if (!await requireLogin()) {
             return;
         }
 
-        updateImportSummary(
-            `Import complete — ` +
-            `Imported: ${result.imported}, ` +
-            `Skipped: ${result.skipped}, ` +
-            `Failed: ${result.failed}`
-        );
+        setActiveNavigation("scores");
 
-        // ==========================================
-        // PLAYER IMPORT SUCCESS
-        // ==========================================
+        setupLogout();
 
-        const gameweek = Number(document.getElementById("gameweekSelector").value);
+        await loadScoreSeason();
 
-        await loadScores(gameweek);
+        setupScorePageEvents();
 
-        const scoreImportTime = new Date().toISOString();
+        setupImportEvents();
+        setupImportHistoryEvents();
 
-        /*const {error: timestampError} =
-            await supabaseClient
-                .from("seasons")
-                .update({scores_last_imported_at: scoreImportTime})
-                .eq("id", scorePageSeason.id);
-        if (timestampError)
-            throw timestampError;*/
+        updateImportControls();
 
-        await updateScoresTimestamp(scoreImportTime, currentSeasonId);
-        scorePageSeason.scores_last_imported_at = scoreImportTime;
-        renderImportTimestamps(scorePageSeason);
-    }
-    catch(error) {
+        if (selectedGameweek !== null) {
 
-        console.error("FPL import error:", error);
-        updateImportSummary("FPL import failed.");
-    }
-    finally {
-        button.disabled = false;
-        button.textContent = "Import Season Scores";
-    }
-}
-
-async function importAllFplPlayers() {
-
-    console.log("scores.js: importAllFplPlayers Called");
-
-    console.log("=====================================");
-    console.log("Starting Score import for all players");
-    console.log("=====================================");
-
-    try {
-        showImportStatus();
-        updateImportSummary("Checking current FPL gameweek...");
-
-        const gameweekValid = await checkValidGameweek();
-            
-        if (!gameweekValid) {
-            updateImportSummary("Import stopped — no active FPL gameweek.");
-            return {
-                imported: 0,
-                skipped: 0,
-                failed: 0,
-                failedPlayers: [],
-                gameweekError: true
-            };
-        }
-
-        updateImportSummary("Current gameweek confirmed. Starting player import...");
-
-        // ==========================================
-        // COUNTERS
-        // ==========================================
-
-        let imported = 0;
-        let skipped = 0;
-        const failedPlayers = [];
-
-        // ==========================================
-        // FIRST PASS
-        // ==========================================
-        
-        console.log("Starting first import pass...");
-
-        for (const player of scorePagePlayers) {
-
-            const playerName = player.players?.name ?? `Player ${player.player_id}`;
-
-            // --------------------------------------
-            // NO FPL ENTRY ID
-            // --------------------------------------
-
-            if (!player.fpl_entry_id) {
-                updateImportStatus(player.player_id, playerName, "skipped", "No FPL Entry ID");
-                skipped++;
-                continue;
-            }
-
-            updateImportStatus(player.player_id, playerName, "importing", "Importing...");
-
-            try {
-                const success = await importFplPlayer(currentSeasonId, player.player_id, player.fpl_entry_id, playerName);
-
-                if (success) {
-                    imported++;
-                    updateImportStatus(player.player_id, playerName, "success", "Imported");
-                }
-                else {
-                    skipped++;
-                    updateImportStatus(player.player_id, playerName, "skipped", "No completed gameweek data");
-                }
-            }            
-            catch(error)            
-             {
-                console.warn(`First pass failed for ${playerName}`);
-                updateImportStatus(player.player_id, playerName, "retry", "First pass failed — queued for retry");
-                failedPlayers.push({playerId: player.player_id, playerName: playerName, entryId: player.fpl_entry_id, error: error});
-            }
-
-            // ======================================
-            // DELAY BEFORE NEXT PLAYER
-            // ======================================
-
-           updateImportSummary(`Retrying ${failedPlayers.length} failed player(s)...`);
-
-            const playerDelay = 3000 + Math.floor(Math.random() * 2000);
-
-            await new Promise(resolve => setTimeout(resolve, playerDelay));
-        }
-
-        // ==========================================
-        // SECOND PASS
-        // ==========================================
-
-        const finalFailures = [];
-
-        if (failedPlayers.length > 0) {
-            console.log("=====================================");
-            console.log(`First pass completed with ${failedPlayers.length} failures`);
-            console.log("Waiting before second pass...");
-            console.log("=====================================");
-
-            updateImportSummary(`Retrying ${failedPlayers.length} failed player(s)...`);
-            await new Promise(resolve => setTimeout(resolve, 10000));
-            console.log("Starting second import pass...");
-
-            for (const player of failedPlayers) {
-
-                updateImportStatus(player.playerId, playerName, "retry", "Retrying...");
-
-                try {
-                    const success = await importFplPlayer(currentSeasonId, player.player_id, player.fpl_entry_id, playerName);
-
-                    if (success) {
-                        imported++;
-                        updateImportStatus(player.playerId, playerName, "success", "Imported on retry");
-                    }
-                    else {
-                        skipped++;
-                    }
-                }
-                catch(error) {
-                    console.error(`Second-pass import failed: ${playerName}`, error);
-                    updateImportStatus(player.playerId, playerName, "failed", "Import failed");
-                    finalFailures.push({playerId: player.playerId, playerName: playerName, entryId: player.entryId, error: error});
-                }
-
-                const retryDelay = 2500 + Math.floor(Math.random() * 2500);
-                await new Promise(resolve => setTimeout(resolve, retryDelay));
-            }
-        }
-
-        // ==========================================
-        // FINAL SUMMARY
-        // ==========================================
-
-        console.log("=================================");
-        console.log("FPL IMPORT COMPLETE");
-        console.log("=================================");
-        console.log("Imported:", imported,);
-        console.log("Skipped:", skipped);
-        console.log("Failed:", finalFailures.length);
-
-        if (finalFailures.length > 0) {
-            console.log( "Final failed players:");
-            finalFailures.forEach(player => {console.log(`${player.playerName} (${player.entryId})`);});
-        }
-
-        updateImportSummary(`Import complete — Imported: ${imported}, Skipped: ${skipped}, Failed: ${finalFailures.length}`);
-
-        return {
-            imported: imported,
-            skipped: skipped,
-            failed: finalFailures.length,
-            failedPlayers: finalFailures
-        };
-    }
-    catch(error) {
-        console.error("FPL import failed:", error);
-        return null;
-    }
-}
-
-async function importFplPlayer(seasonId, playerId, entryId, playerName) {
-
-    console.log("scores.js: importFplPlayer Called");
-    console.log("Importing FPL player:");
-    console.log("Player ID:", playerId, entryId, playerName);
-
-    try {
-        // ==========================================
-        // GET FPL HISTORY
-        // ==========================================
-
-        let data = null;
-        let lastError = null;
-
-        for (let attempt = 1; attempt <= 5; attempt++) {
-
-            try {
-                console.log(`FPL request attempt ${attempt} for ${entryId} ${playerName}`);
-
-                const result = await supabaseClient.functions.invoke("fpl-history", {body: {entryId: entryId}});
-
-                if (result.error) {
-                    if (result.error.context) {
-                        try {
-                            const errorBody = await result.error.context
-                                .clone()
-                                .json();
-
-                            console.warn("Edge Function response body:", errorBody);
-                        }
-                        catch {
-                            // Ignore response parsing errors
-                        }
-                    }
-                    throw result.error;
-                }
-
-                data = result.data;
-
-                console.log(`FPL request succeeded for ${entryId} on attempt ${attempt}`);
-                break;
-            }
-            catch (error) {
-                lastError = error;
-
-                console.warn(
-                    `FPL request failed for ${entryId}, attempt ${attempt}`,
-                    error
-                );
-
-                if (attempt < 5) {
-                    const delay = 2000 * Math.pow(2, attempt - 1);
-                    const jitter = Math.floor(Math.random() * 1000);
-                    const waitTime = delay + jitter;
-
-                    console.log(`Waiting ${waitTime} ms before retry...`);
-                    await new Promise(resolve => setTimeout(resolve, waitTime));
-                }
-            }
-        }
-
-        if (!data) {
-            throw (lastError ?? new Error("FPL request failed after retries"));
-        }
-
-        console.log("FPL history received for:", playerName, data);
-
-        // ==========================================
-        // GET CURRENT SEASON HISTORY
-        // ==========================================
-
-        const history = data.current;
-
-        if (!Array.isArray(history) || history.length === 0) {
-            console.log("No completed FPL gameweeks for", playerName);
-            return false;
-        }
-
-        console.log("Current season gameweeks:", history.length);
-
-        // ==========================================
-        // LOAD EXISTING SCORES FROM SUPABASE
-        // ==========================================
-
-        /*const {data: existingScores, error: existingError} =
-            await supabaseClient
-                .from("gameweek_scores")
-                .select("gameweek, adjustment, note")
-                .eq("season_id", seasonId)
-                .eq("player_id", playerId);
-
-        if (existingError)
-            throw existingError;*/
-
-        const existingScores = await getPlayerSeasonScoreData(seasonId, playerId);
-
-        console.log(existingScores);
-
-        // ==========================================
-        // BUILD EXISTING SCORE LOOKUP
-        // ==========================================
-
-        const existingScoreLookup = {};
-
-        existingScores.forEach(score => {
-            existingScoreLookup[score.gameweek] = score;
-        });
-
-        // ==========================================
-        // BUILD SCORE ROWS
-        // ==========================================
-
-        const scoreRows = [];
-
-        for (const gw of history) {
-            //console.log("Importing GW", gw.event, "points:", gw.points);
-
-            const existing = existingScoreLookup[gw.event];
-
-            const transferCost = Number(gw.event_transfers_cost) || 0;
-            const netGameweekPoints = Number(gw.points) - transferCost
-
-            console.log(
-                "Importing GW",
-                gw.event,
-                "points:",
-                gw.points,
-                "transfer cost:",
-                transferCost,
-                "net season contribution:",
-                netGameweekPoints
+            await loadGameweekScores(
+                selectedGameweek
             );
 
-            scoreRows.push({
-                season_id: seasonId,
-                player_id: playerId,
-                gameweek: gw.event,
-                fpl_points: Number(gw.points) || 0,
-                transfer_cost: Number(gw.event_transfers_cost) || 0,
-                adjustment: existing?.adjustment ?? 0,
-                note: existing?.note ?? null
-            });
         }
 
-        // ==========================================
-        // UPSERT SCORES TO SUPABASE
-        // ==========================================
+        await recoverActiveImportJob();
+        await loadImportHistory();
 
-        if (scoreRows.length > 0) {
-            await upsertPlayerSeasonScores(scoreRows);
-            /*const {error: upsertError} = await supabaseClient
-                .from("gameweek_scores")
-                .upsert(scoreRows, {onConflict: "season_id,player_id,gameweek"});
-            if (upsertError)
-                throw upsertError;*/
-        }
+    } catch (error) {
 
-        console.log("FPL import complete for:", playerName);
-        return true;
-    }
-    catch (error) {
-        console.error("FPL import failed:", error);
-        throw error;
-    }
-}
-
-// ======================= IMPORT CAPTAINS =======================
-
-async function handleCaptainImport() {
-
-    console.clear();
-    console.log("scores.js: handleCaptainImport Called");
-
-    const button = document.getElementById("importCaptainDataButton");
-
-    button.disabled = true;
-
-    button.innerHTML = `
-        <span
-            class="fpl-spinner"
-        ></span>
-
-        Updating...
-    `;
-
-    showImportStatus();
-
-    const statusTitle = document.getElementById("fplImportStatusTitle");
-
-    if (statusTitle) {
-        statusTitle.textContent =`Captain Import for GW${selectedGameweek}`;
-    }
-
-    try {
-        await importCaptainData(currentSeasonId, scorePagePlayers);
-    }
-    catch(error) {
-        console.error("Captain import error:", error);
-        updateImportSummary("Captain import failed.");
-    }
-    finally {
-        button.disabled = false;
-        button.textContent = `Update Captains for GW${selectedGameweek}`;
-    }
-}
-
-async function importCaptainData(seasonId, seasonPlayers) {
-
-    console.log("scores.js: importCaptainData Called");
-
-    console.log("=======================================");
-    console.log("Starting Captain import for all players");
-    console.log("=======================================");
-
-    const statusTitle = document.getElementById("fplImportStatusTitle");
-
-    if (statusTitle) {
-        statusTitle.textContent = `Captain Import for GW${selectedGameweek}`;
-    }
-
-    updateImportSummary("Preparing captain import...");
-
-    try {
-        // ===============================================
-        // GET CAPTAIN DATA FOR WHOLE SEASON FROM SUPBASE
-        // ===============================================
-
-        const scoreRows = await getCaptainData(seasonId);
-
-        // ============================================
-        // GET ACTUAL PLAYER NAME FROM THE FPL WEBSITE
-        // ============================================
-        //
-        // Captain names come from bootstrap-static.
-        // Do NOT continue if this lookup fails.
-        // ============================================
-
-        const fplPlayerNamesLookup = {};
-        let lookupLoaded = false;
-        const lookupAttempts = 3;
-
-        for (let attempt = 1; attempt <= lookupAttempts; attempt++) {
-            try {
-                updateImportSummary(`Loading FPL player information — attempt ${attempt}...`);
-
-                const lookupResult = await supabaseClient.functions.invoke("fpl-history", {body: {requestType: "currentGameweek"}});
-
-                console.log("Current GW result:", lookupResult);
-
-                if (lookupResult.error) {
-                    if (lookupResult.error.context) {
-                        try {
-                            const errorBody = await lookupResult.error.context
-                                    .clone()
-                                    .json();
-                            console.warn("Player lookup Edge Function response:", errorBody);
-                        }
-                        catch {
-                            // Ignore response parsing errors
-                        }
-                    }
-                    throw lookupResult.error;
-                }
-                
-                const fplPlayerNames = lookupResult.data?.players ?? [];
-
-                if (
-                    !Array.isArray(fplPlayerNames) || fplPlayerNames.length === 0) {
-                    throw new Error(
-                        "FPL player lookup returned no players"
-                    );
-                }
-
-                fplPlayerNames.forEach(player => {fplPlayerNamesLookup[Number(player.id)] = {id: Number(player.id), name: player.web_name};});
-                lookupLoaded = true;
-                console.log("FPL player names loaded:", Object.keys(fplPlayerNamesLookup).length);
-                break;
-            }
-            catch(error) {
-                console.warn(`FPL player lookup failed on attempt ${attempt}:`, error);
-
-                if (attempt < lookupAttempts) {
-                    updateImportSummary(`FPL player lookup failed — retrying...`);
-                    await new Promise(resolve => setTimeout(resolve, 3000));
-                }
-            }
-        }
-
-        // ==========================================
-        // LOOKUP IS REQUIRED
-        // ==========================================
-
-        if (!lookupLoaded) {
-            throw new Error("Unable to load FPL player names. Captain import stopped.");
-        }
-
-        // ==========================================
-        // LIVE GAMEWEEK DATA CACHE
-        // ==========================================
-
-        const gameweekLiveCache = {};
-
-        // ==========================================
-        // BUILD CAPTAIN IMPORT JOBS
-        // ==========================================
-
-        let pendingJobs = [];
-        let initiallySkipped = 0;
-        //const selectedGameweek = Number(document.getElementById("gameweekSelector").value);
-
-        seasonPlayers.forEach(player => {
-                const playerName = player.players?.name ?? `Player ${player.player_id}`;
-
-                if (!player.fpl_entry_id) {
-                    initiallySkipped++;
-                    updateImportStatus(player.player_id, playerName, "skipped", "No FPL Entry ID");
-                    return;
-                }
-
-                const playerRows = scoreRows.filter(row => row.player_id === player.player_id && row.gameweek === selectedGameweek);
-
-                playerRows.forEach(row => {
-                        //const captainAlreadyImported = Boolean(row.captain_name && row.captain_multiplier);
-
-                        //if (captainAlreadyImported) {
-                        //    initiallySkipped++;
-                        //    updateImportStatus(player.player_id, playerName, "skipped", `GW${row.gameweek} already imported`);
-                        //    return;
-                        //}
-
-                        // ==================================
-                        // ADD IMPORT JOB
-                        // ==================================
-
-                        pendingJobs.push({
-                            rowId: row.id,
-                            playerId: player.player_id,
-                            entryId:  player.fpl_entry_id,
-                            playerName: playerName,
-                            gameweek: row.gameweek
-                        });
-                    }
-                );
-            }
-        );
-
-        if (pendingJobs.length === 0 ) {
-            updateImportSummary(`Captain import complete — no captain data for Gameweek ${selectedGameweek}.`);
+        if (handleScoreSessionError(error)) {
             return;
         }
 
-        let imported = 0;
-        const maxPasses = 3;
+        console.error(
+            "Score page initialisation failed:",
+            error
+        );
 
-        for (let pass = 1; pass <= maxPasses; pass++) {
-            if (pendingJobs.length === 0) {
-                break;
-            }
+        importStateReady = false;
 
-            updateImportSummary(`Captain import pass ${pass} — ${pendingJobs.length} remaining`);
+        updateImportControls();
+        updateScoreEditingControls();
 
-            console.log("=================================");
-            console.log(`CAPTAIN IMPORT PASS ${pass}`);
-            console.log(`Pending: ${pendingJobs.length}`);
-            console.log("=================================");
+        setScoreMessage(
+            "scorePageMessage",
+            error.message,
+            "error"
+        );
 
-            // ======================================
-            // RANDOMISE RETRY ORDER
-            // ======================================
-
-            pendingJobs = [...pendingJobs].sort( () => Math.random() - 0.5);
-
-            const failedJobs = [];
-
-            // ======================================
-            // PROCESS THIS PASS
-            // ======================================
-
-            for (const job of pendingJobs) {
-                updateImportStatus(job.playerId, job.playerName, "importing", `GW${job.gameweek} captain — pass ${pass}`);
-
-                try {
-                    const captainResult = await supabaseClient.functions.invoke("fpl-history", {body: {requestType: "captainPick", entryId: job.entryId, gameweek: job.gameweek}});
-
-                    if (captainResult.error) {
-                        if (captainResult.error.context) {
-                            try {
-                                const errorBody = await captainResult.error.context
-                                        .clone()
-                                        .json();
-
-                                console.warn(`Captain response for ${job.playerName} GW${job.gameweek}:`, errorBody);
-                            }
-                            catch {
-                                // Ignore response parsing errors
-                                console.warn("Could not read Edge Function error body");
-                            }
-                        }
-                        throw captainResult.error;
-                    }
-
-                    const captainData = captainResult.data;
-
-                    // ==================================
-                    // CHIP
-                    // ==================================
-
-                    const activeChip = captainData.activeChip ?? null;
-                    const chip = mapFplChip(activeChip);
-
-                    // ==================================
-                    // CAPTAIN ID / MULTIPLIER
-                    // ==================================
-
-                    const captainElementId = Number(captainData.elementId);
-                    const captainMultiplier = Number(captainData.multiplier);
-
-                    if (!Number.isInteger(captainElementId) || captainElementId <= 0) {
-                        throw new Error(`Invalid captain element ID for ${job.playerName}`);
-                    }
-
-                    // ==================================
-                    // CAPTAIN NAME
-                    // ==================================
-
-                    const captainPlayer = fplPlayerNamesLookup[captainElementId];
-
-                    if (!captainPlayer || !captainPlayer.name) {
-                        throw new Error(`Unable to resolve captain element ${captainElementId} for ${job.playerName}`);
-                    }
-
-                    const captainName = captainPlayer.name;
-
-                    // ==================================
-                    // GET / CACHE LIVE GAMEWEEK DATA
-                    // ==================================
-
-                    let liveData = gameweekLiveCache[job.gameweek];
-
-                    if (!liveData) {
-                        const liveResult = await supabaseClient.functions.invoke("fpl-history", {body: {requestType: "gameweekPlayerData", gameweek: job.gameweek}});
-
-                        if (liveResult.error) {
-                            throw liveResult.error;
-                        }
-
-                        liveData = liveResult.data;
-
-                        if (!Array.isArray(liveData)) {
-                            throw new Error(`Invalid live FPL data for GW${job.gameweek}`);
-                        }
-
-                        gameweekLiveCache[job.gameweek] = liveData;
-                    }
-
-                    // ==================================
-                    // FIND CAPTAIN SCORE
-                    // ==================================
-
-                    const livePlayer = liveData.find(item => Number(item.id) === captainElementId);
-
-                    if (!livePlayer) {
-                        throw new Error(`Captain ${captainName} not found in GW${job.gameweek} live data`);
-                    }
-
-                    const basePoints = Number(livePlayer.stats ?.total_points) || 0;
-                    const captainPoints = basePoints * captainMultiplier;
-
-                    // ==================================
-                    // SAVE CHIP FIRST
-                    // ==================================
-                    //
-                    // If a real chip was used and the
-                    // chip save fails, don't mark the
-                    // captain row complete. That lets
-                    // the job retry on the next pass.
-                    // ==================================
-
-                    if (chip) {
-                        const chipSaveError = await savePlayerChip(seasonId, job.playerId, job.gameweek, chip);
-                        /*const {error: chipSaveError} =
-                            await supabaseClient
-                                .from("player_chips")
-                                .upsert({
-                                        season_id: season.id,
-                                        player_id: job.playerId,
-                                        gameweek: job.gameweek,
-                                        chip: chip},
-                                    {onConflict: "season_id,player_id,gameweek"}
-                                );*/
-
-                        if (chipSaveError) {
-                            console.error(`Unable to save chip for ${job.playerName} GW${job.gameweek}:`, chipSaveError);
-                            throw chipSaveError;
-                        }
-
-                        console.log(`${job.playerName} GW${job.gameweek} chip saved:`, chip);
-
-                    }
-
-
-                    /*const {error: updateError} =
-                        await supabaseClient
-                            .from("gameweek_scores")
-                            .update({
-                                captain_name: captainName,
-                                captain_points: captainPoints,
-                                captain_multiplier: captainMultiplier})
-                            .eq("id", job.rowId);
-
-                    if (updateError) {
-                        throw updateError;
-                    }*/
-
-                    // ==================================
-                    // UPDATE CAPTAIN DATABASE FIELDS
-                    // ==================================
-
-                    await updateCaptainData(captainName, captainPoints, captainMultiplier, job.rowId);
-
-                    // ==================================
-                    // SUCCESS
-                    // ==================================
-
-                    imported++;
-
-                    let statusText = `GW${job.gameweek}: ` + `${captainName} ` + `(${captainPoints} pts)`;
-
-                    if (chip) {
-                        statusText += ` · ${chip}`;
-                    }
-
-                    updateImportStatus(job.playerId, job.playerName, "success", statusText);
-                    console.log(`${job.playerName} GW${job.gameweek}:`, captainName, captainPoints, captainMultiplier, chip);
-                }
-                catch(error) {
-                    console.warn(`FPL captain data unavailable for ${job.playerName} GW${job.gameweek}:`, error);
-                    failedJobs.push(job);
-
-                    if (pass < maxPasses) {
-                        updateImportStatus(job.playerId, job.playerName, "retry", `GW${job.gameweek} failed — queued for pass ${pass + 1}`);
-                    }
-                    else {
-                        updateImportStatus(job.playerId, job.playerName, "failed", `GW${job.gameweek} unavailable from FPL — retry later`);
-                    }
-                }
-                // ==================================
-                // SHORT DELAY
-                // ==================================
-
-                await new Promise(resolve => setTimeout(resolve, 1500 + Math.floor(Math.random() * 1000)));
-            }
-
-            pendingJobs = failedJobs;
-
-            // ======================================
-            // WAIT BEFORE RETRY PASS
-            // ======================================
-
-            if (pendingJobs.length > 0 && pass < maxPasses) {
-                updateImportSummary(`Pass ${pass} complete — ` + `${pendingJobs.length} failed. ` + `Waiting before retry...`);
-                await new Promise(resolve => setTimeout(resolve, 10000));
-            }
-        }
-
-        // ==========================================
-        // FINAL SUMMARY
-        // ==========================================
-
-        const failed = pendingJobs.length;
-
-        updateImportSummary(`Captain import complete — ` + `Imported: ${imported}, ` + `Skipped: ${initiallySkipped}, ` + `Failed: ${failed}`);
-        console.log("Captain import complete:", {imported, skipped: initiallySkipped, failed});
-
-        if (failed > 0) {
-           console.log("Remaining captain failures:");
-            pendingJobs.forEach(job => { console.log(`${job.playerName} GW${job.gameweek}`);});
-        }
-
-        // ==========================================
-        // UPDATE CAPTAIN IMPORT TIMESTAMP
-        // ==========================================
-
-        await loadScores(selectedGameweek);
-        const captainImportTime = new Date().toISOString();
-        await updateScoresTimestamp(captainImportTime, seasonId);
-        scorePageSeason.captains_last_imported_at = captainImportTime;
-        renderImportTimestamps(scorePageSeason);        
-        //const selectedGameweek = Number(document.getElementById("gameweekSelector").value);
-        //await updateDataPanels(currentSeasonId, selectedGameweek);
-        
     }
-    catch(error) {
-        console.log("Captain import failed:", error);
-        updateImportSummary(`Captain import failed — ${error?.message ?? "Unknown error"}`);
-    }
+
 }
 
-// ======================== IMPORT STATUS ========================
 
-function showImportStatus() {
+// ====================== MESSAGES ======================
 
-    const panel = document.getElementById("fplImportStatus");
+function setScoreMessage(elementId, message = "", type = "") {
 
-    if (!panel)
-        return;
+    const element = document.getElementById(elementId);
 
-    panel.style.display = "block";
-    document.getElementById("fplImportSummary").textContent = "Starting import...";
-    document.getElementById("fplImportPlayers").innerHTML = "";
+    element.textContent = message;
+
+    element.className = type
+        ? `score-message-${type}`
+        : "";
+
 }
 
-function updateImportStatus(playerId, playerName, status, message = "") {
 
-    const container = document.getElementById("fplImportPlayers");
+// ====================== DATE FORMATTING ======================
 
-    if (!container)
-        return;
+function formatScoreTimestamp(value) {
 
-    let row = document.getElementById(`fpl-import-player-${playerId}`);
-
-    if (!row) {
-        row = document.createElement("div");
-        row.id = `fpl-import-player-${playerId}`;
-        row.className = "fpl-import-player";
-        container.appendChild(row);
-    }
-
-    let icon = "…";
-
-    if (status ==="importing") {
-        icon = "⏳";
-    }
-    else if (status === "success") {
-        icon = "✓";
-    }
-    else if (status === "retry") {
-        icon = "↻";
-    }
-    else if (status === "skipped") {
-        icon = "—";
-    }
-    else if (status === "failed") {
-        icon = "✗";
-    }
-
-    row.className = `fpl-import-player fpl-import-${status}`;
-    
-    row.innerHTML = `
-        <span class="fpl-import-icon">
-            ${icon}
-        </span>
-
-        <strong>
-            ${playerName}
-        </strong>
-
-        <span>
-            ${message}
-        </span>
-    `;
-}
-
-function updateImportSummary(text) {
-
-    const summary = document.getElementById("fplImportSummary");
-
-    if (summary) {
-        summary.textContent = text;
-    }
-}
-
-// ============================ UTILS ============================
-
-async function checkValidGameweek() {
-
-    console.log("Admin.js: checkValidGameweek Called");
-
-        console.log("FPL current gameweek:", currentGameweek);
-
-        if (!Number.isInteger(currentGameweek) || currentGameweek < 1) {
-            console.log("No active FPL gameweek yet.");
-            return false;
-        }
-
-        return true;
-}
-
-function renderImportTimestamps(season) {
-
-    console.log("scores.js: renderImportTimestamps Called");
-
-    const scoresElement = document.getElementById("scoresLastImported");
-    const captainsElement = document.getElementById("captainsLastImported");
-
-    if (scoresElement) {
-        scoresElement.textContent = formatImportTimestamp(season.scores_last_imported_at);
-    }
-
-    if (captainsElement) {
-        captainsElement.textContent = formatImportTimestamp(season.captains_last_imported_at);
-    }
-}
-
-function formatImportTimestamp(value) {
-
-    console.log("scores.js: formatImportTimestamp Called");
-
-    if (!value)
+    if (!value) {
         return "Never";
-
-    return new Intl.DateTimeFormat("en-GB", {dateStyle: "medium", timeStyle: "short"}).format(new Date(value));
-}
-
-function mapFplChip(activeChip) {
-
-    console.log("scores.js: mapFplChip Called");
-
-    switch (activeChip) {
-        case "wildcard":
-            return "WC";
-        case "freehit":
-            return "FH";
-        case "bboost":
-            return "BB";
-        case "3xc":
-            return "TC";
-        default:
-            return activeChip ?? null;
     }
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+        return "Unavailable";
+    }
+
+    return new Intl.DateTimeFormat("en-GB", {
+        dateStyle: "medium",
+        timeStyle: "short"
+    }).format(date);
+
 }
 
-// ============================ START ============================
 
-startupScores();
+// ====================== SEASON DATA ======================
+
+async function loadScoreSeason() {
+
+    const season = await getActiveSeason();
+
+    const players = await getAllSeasonPlayers(season.id);
+
+    scorePageSeason = season;
+    scorePagePlayers = players;
+
+    document.getElementById("scoreSeasonName")
+        .textContent = season.name;
+
+    document.getElementById("scoreCurrentGameweek")
+        .textContent = season.currentGameweek;
+
+    document.getElementById("scoreActivePlayerCount")
+        .textContent = players.filter(player => player.active).length;
+
+    document.getElementById("scoresLastImported")
+        .textContent = formatScoreTimestamp(
+            season.scores_last_imported_at
+        );
+
+    document.getElementById("captainsLastImported")
+        .textContent = formatScoreTimestamp(
+            season.captains_last_imported_at
+        );
+
+    populateScoreGameweekSelectors();
+
+}
+
+
+// ====================== GAMEWEEK SELECTORS ======================
+
+function populateScoreGameweekSelectors() {
+
+    const scoreSelector =
+        document.getElementById("gameweekSelector");
+
+    const captainSelector =
+        document.getElementById("captainGameweekSelector");
+
+    const previousGameweek = selectedGameweek;
+
+    const previousCaptainGameweek =
+        Number(captainSelector.value);
+
+    scoreSelector.replaceChildren();
+    captainSelector.replaceChildren();
+
+    for (
+        let gameweek = 1;
+        gameweek <= scorePageSeason.totalGameweeks;
+        gameweek++
+    ) {
+
+        const option = new Option(
+            `Gameweek ${gameweek}`,
+            String(gameweek)
+        );
+
+        scoreSelector.add(option);
+
+    }
+
+    for (
+        let gameweek = 1;
+        gameweek <= scorePageSeason.currentGameweek;
+        gameweek++
+    ) {
+
+        const option = new Option(
+            `Gameweek ${gameweek}`,
+            String(gameweek)
+        );
+
+        captainSelector.add(option);
+
+    }
+
+    selectedGameweek = (
+        previousGameweek !== null &&
+        previousGameweek >= 1 &&
+        previousGameweek <= scorePageSeason.totalGameweeks
+    )
+        ? previousGameweek
+        : Math.max(1, scorePageSeason.currentGameweek);
+
+    scoreSelector.value = String(selectedGameweek);
+
+    if (scorePageSeason.currentGameweek > 0) {
+
+        const captainGameweek = (
+            Number.isInteger(previousCaptainGameweek) &&
+            previousCaptainGameweek >= 1 &&
+            previousCaptainGameweek <=
+                scorePageSeason.currentGameweek
+        )
+            ? previousCaptainGameweek
+            : scorePageSeason.currentGameweek;
+
+        captainSelector.value =
+            String(captainGameweek);
+
+    }
+
+    updateScoreEditingControls();
+
+}
+
+
+// ====================== PAGE EVENTS ======================
+
+
+function setupScorePageEvents() {
+
+    document.getElementById("gameweekSelector")
+        .addEventListener("change", async event => {
+
+            if (!confirmDiscardScoreChanges()) {
+
+                event.target.value =
+                    String(selectedGameweek);
+
+                return;
+
+            }
+
+            await loadGameweekScores(
+                Number(event.target.value)
+            );
+
+        });
+
+    document.getElementById("showInactivePlayers")
+        .addEventListener("change", event => {
+
+            if (scoreLoading || !scoreDataLoaded) {
+                return;
+            }
+
+            if (!confirmDiscardScoreChanges()) {
+
+                event.target.checked =
+                    !event.target.checked;
+
+                return;
+
+            }
+
+            renderScoreTable();
+
+        });
+
+    document.getElementById("refreshScoresButton")
+        .addEventListener("click", async () => {
+
+            if (!confirmDiscardScoreChanges()) {
+                return;
+            }
+
+            if (selectedGameweek !== null) {
+
+                await loadGameweekScores(
+                    selectedGameweek
+                );
+
+            }
+
+        });
+
+    window.addEventListener("beforeunload", event => {
+
+        if (hasUnsavedScoreChanges() || scoreSaving) {
+
+            event.preventDefault();
+            event.returnValue = "";
+
+        }
+
+    });
+
+}
+
+// ====================== SCORE RETRIEVAL ======================
+
+async function loadGameweekScores(gameweek) {
+
+    if (
+        !scorePageSeason ||
+        !Number.isInteger(gameweek) ||
+        gameweek < 1 ||
+        gameweek > scorePageSeason.totalGameweeks
+    ) {
+        return;
+    }
+
+    const requestId = ++scoreRequestId;
+
+    selectedGameweek = gameweek;
+    scoreLoading = true;
+    scoreDataLoaded = false;
+
+    gameweekScores = [];
+    gameweekChips = [];
+
+    clearScoreTable();
+    resetGameweekStatus();
+
+    setScoreMessage(
+        "scoreTableMessage",
+        `Loading gameweek ${gameweek}...`
+    );
+
+    document.getElementById("refreshScoresButton")
+        .disabled = true;
+
+    try {
+
+        const [scores, chips] = await Promise.all([
+
+            getGameweekScores(
+                scorePageSeason.id,
+                gameweek
+            ),
+
+            getGameweekChips(
+                scorePageSeason.id,
+                gameweek
+            )
+
+        ]);
+
+        if (requestId !== scoreRequestId) {
+            return;
+        }
+
+        gameweekScores = scores;
+        gameweekChips = chips;
+
+        scoreLoading = false;
+        scoreDataLoaded = true;
+
+        renderScoreTable();
+        renderGameweekStatus();
+
+        if (gameweek > scorePageSeason.currentGameweek) {
+
+            setScoreMessage(
+                "scoreTableMessage",
+                "This gameweek is beyond the current imported gameweek.",
+                "warning"
+            );
+
+        } else {
+
+            setScoreMessage("scoreTableMessage");
+
+        }
+
+    } catch (error) {
+
+        if (requestId !== scoreRequestId) {
+            return;
+        }
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error("Gameweek retrieval failed:", error);
+        scoreDataLoaded = false;
+
+        clearScoreTable();
+        resetGameweekStatus();
+
+        setScoreMessage(
+            "scoreTableMessage",
+            error.message,
+            "error"
+        );
+
+    } finally {
+
+        if (requestId === scoreRequestId) {
+
+            scoreLoading = false;
+
+            updateScoreEditingControls();
+
+        }
+
+    }
+
+}
+
+
+// ====================== TABLE HELPERS ======================
+
+function clearScoreTable() {
+
+    dirtyScoreRows.clear();
+
+    document.querySelector("#scoreManagementTable tbody")
+        .replaceChildren();
+
+}
+
+function createScoreCell(row, value, className = "") {
+
+    const cell = document.createElement("td");
+
+    cell.textContent = value;
+
+    if (className) {
+        cell.className = className;
+    }
+
+    row.appendChild(cell);
+
+    return cell;
+
+}
+
+function hasImportedScore(score) {
+
+    return Boolean(score && score.imported_at);
+
+}
+
+
+// ====================== SCORE TABLE ======================
+
+function renderScoreTable() {
+
+    dirtyScoreRows.clear();
+
+    const tbody =
+        document.querySelector("#scoreManagementTable tbody");
+
+    tbody.replaceChildren();
+
+    const showInactive =
+        document.getElementById("showInactivePlayers").checked;
+
+    const scoresByPlayer = new Map(
+        gameweekScores.map(score => [
+            score.player_id,
+            score
+        ])
+    );
+
+    const players = scorePagePlayers
+        .filter(player => showInactive || player.active)
+        .sort((a, b) => {
+
+            const scoreA = scoresByPlayer.get(a.player_id);
+            const scoreB = scoresByPlayer.get(b.player_id);
+
+            const pointsA = scoreA?.fpl_points ?? 0;
+            const pointsB = scoreB?.fpl_points ?? 0;
+
+            return (
+                pointsB - pointsA ||
+                a.players.name.localeCompare(b.players.name)
+            );
+
+        });
+
+    if (players.length === 0) {
+
+        const row = document.createElement("tr");
+
+        const cell = createScoreCell(
+            row,
+            "No players to display."
+        );
+
+        cell.colSpan = 8;
+
+        tbody.appendChild(row);
+
+        return;
+
+    }
+
+    for (const player of players) {
+
+        const score = scoresByPlayer.get(player.player_id);
+
+        const imported = hasImportedScore(score);
+
+        const points = score?.fpl_points ?? 0;
+        const adjustment = score?.adjustment ?? 0;
+        const transferCost = score?.transfer_cost ?? 0;
+
+        const adjustedPoints = points + adjustment;
+        const netPoints = adjustedPoints - transferCost;
+
+        const row = document.createElement("tr");
+
+        row.dataset.playerId = String(player.player_id);
+        row.dataset.gameweek = String(selectedGameweek);
+
+        row.dataset.originalAdjustment = String(adjustment);
+        row.dataset.originalNote = (score?.note ?? "").trim();
+        row.dataset.fplPoints = String(points);
+        row.dataset.transferCost = String(transferCost);
+        row.dataset.hasScore = String(Boolean(score));
+
+        if (adjustment !== 0) {
+
+            row.classList.add("score-adjusted-row");
+
+        }
+
+        if (!player.active) {
+
+            row.classList.add("score-inactive-row");
+
+        }
+
+        // PLAYER
+
+        const playerCell = createScoreCell(
+            row,
+            player.players.name
+        );
+
+        const details = [];
+
+        if (!player.active) {
+            details.push("Inactive");
+        }
+
+        if (!score) {
+            details.push("No score record");
+        } else if (!imported) {
+            details.push("Not imported");
+        }
+
+        if (details.length > 0) {
+
+            const detail = document.createElement("small");
+
+            detail.className = "score-player-detail";
+            detail.textContent = details.join(" | ");
+
+            playerCell.appendChild(detail);
+
+        }
+
+        // FPL POINTS
+
+        createScoreCell(
+            row,
+            imported ? points : "-",
+            imported ? "" : "score-missing"
+        );
+
+        // ADJUSTMENT
+
+        const adjustmentCell = createScoreCell(row, "");
+
+        const adjustmentInput =
+            document.createElement("input");
+
+        adjustmentInput.type = "number";
+        adjustmentInput.className = "score-adjustment";
+        adjustmentInput.value = String(adjustment);
+
+        adjustmentInput.min = "-2147483648";
+        adjustmentInput.max = "2147483647";
+        adjustmentInput.step = "1";
+
+        adjustmentInput.disabled =
+            !canEditSelectedGameweek() || scoreSaving;
+
+        adjustmentInput.setAttribute(
+            "aria-label",
+            `Adjustment for ${player.players.name}`
+        );
+
+        adjustmentCell.appendChild(adjustmentInput);
+
+        // ADJUSTED POINTS
+
+        createScoreCell(
+            row,
+            score ? adjustedPoints : "-",
+            "score-total"
+        );
+
+        // TRANSFER COST
+
+        createScoreCell(
+            row,
+            imported ? transferCost : "-",
+            imported ? "" : "score-missing"
+        );
+
+        // NET POINTS
+
+        createScoreCell(
+            row,
+            score ? netPoints : "-",
+            "score-net"
+        );
+
+        // NOTE
+
+        const noteCell = createScoreCell(row, "");
+
+        const noteInput = document.createElement("input");
+
+        noteInput.type = "text";
+        noteInput.className = "score-note";
+        noteInput.value = score?.note ?? "";
+        noteInput.maxLength = 1000;
+        noteInput.disabled =
+            !canEditSelectedGameweek() || scoreSaving;
+
+        noteInput.setAttribute(
+            "aria-label",
+            `Note for ${player.players.name}`
+        );
+
+        noteCell.appendChild(noteInput);
+
+        // SAVE BUTTON
+
+        const actionCell = createScoreCell(row, "");
+
+        const saveButton = document.createElement("button");
+
+        saveButton.type = "button";
+        saveButton.className = "save-score-button";
+        saveButton.textContent = "Save";
+        saveButton.disabled = true;
+
+        saveButton.setAttribute(
+            "aria-label",
+            `Save score for ${player.players.name}`
+        );
+
+        actionCell.appendChild(saveButton);
+
+        adjustmentInput.addEventListener("input", () => {
+
+            updateScoreRowState(row);
+
+        });
+
+        noteInput.addEventListener("input", () => {
+
+            updateScoreRowState(row);
+
+        });
+
+        saveButton.addEventListener("click", async () => {
+
+            await saveScoreRow(row);
+
+        });
+
+        tbody.appendChild(row);
+
+    }
+
+}
+
+
+// ====================== GAMEWEEK STATUS ======================
+
+function resetGameweekStatus() {
+
+    document.getElementById("gameweekScoreStatus")
+        .textContent = "-";
+
+    document.getElementById("gameweekCaptainStatus")
+        .textContent = "-";
+
+    document.getElementById("gameweekCaptainMissing")
+        .textContent = "";
+
+    document.getElementById("gameweekChipStatus")
+        .textContent = "-";
+
+}
+
+function renderGameweekStatus() {
+
+    const activePlayers = scorePagePlayers.filter(
+        player => player.active
+    );
+
+    const activePlayerIds = new Set(
+        activePlayers.map(player => player.player_id)
+    );
+
+    const scoresByPlayer = new Map(
+        gameweekScores.map(score => [
+            score.player_id,
+            score
+        ])
+    );
+
+    const importedPlayers = activePlayers.filter(player =>
+
+        hasImportedScore(
+            scoresByPlayer.get(player.player_id)
+        )
+
+    );
+
+    const missingCaptains = activePlayers.filter(player => {
+
+        const score = scoresByPlayer.get(player.player_id);
+
+        return !(
+            hasImportedScore(score) &&
+            score.captain_name &&
+            score.captain_points != null &&
+            score.captain_multiplier != null
+        );
+
+    });
+
+    const activeChips = gameweekChips.filter(chip =>
+        activePlayerIds.has(chip.player_id)
+    );
+
+    const totalPlayers = activePlayers.length;
+
+    document.getElementById("gameweekScoreStatus")
+        .textContent =
+            `${importedPlayers.length} / ${totalPlayers} imported`;
+
+    document.getElementById("gameweekCaptainStatus")
+        .textContent =
+            `${totalPlayers - missingCaptains.length} / ${totalPlayers} imported`;
+
+    document.getElementById("gameweekCaptainMissing")
+        .textContent = missingCaptains.length > 0
+            ? `Missing: ${missingCaptains.map(
+                player => player.players.name
+            ).join(", ")}`
+            : "";
+
+    document.getElementById("gameweekChipStatus")
+        .textContent = String(activeChips.length);
+
+}
+
+
+// ====================== MANUAL SCORE ADJUSTMENTS ======================
+
+function canEditSelectedGameweek() {
+
+    return Boolean(
+        scorePageSeason &&
+        scoreDataLoaded &&
+        !scoreLoading &&
+        importStateReady &&
+        !scoreSessionExpired &&
+        !isImportBusy() &&
+        selectedGameweek !== null &&
+        selectedGameweek >= 1 &&
+        selectedGameweek <= scorePageSeason.currentGameweek
+    );
+
+}
+
+function readScoreAdjustment(input) {
+
+    const value = input.value.trim();
+
+    if (!/^-?\d+$/.test(value)) {
+        return null;
+    }
+
+    const adjustment = Number(value);
+
+    if (
+        !Number.isInteger(adjustment) ||
+        adjustment < -2147483648 ||
+        adjustment > 2147483647
+    ) {
+        return null;
+    }
+
+    return adjustment;
+
+}
+
+function hasUnsavedScoreChanges() {
+
+    return dirtyScoreRows.size > 0;
+
+}
+
+function confirmDiscardScoreChanges() {
+
+    if (scoreSaving) {
+        return false;
+    }
+
+    if (!hasUnsavedScoreChanges()) {
+        return true;
+    }
+
+    return window.confirm(
+        "You have unsaved score adjustments or notes. " +
+        "Discard these changes?"
+    );
+
+}
+
+function updateScoreRowState(row) {
+
+    const adjustmentInput =
+        row.querySelector(".score-adjustment");
+
+    const noteInput =
+        row.querySelector(".score-note");
+
+    const saveButton =
+        row.querySelector(".save-score-button");
+
+    const adjustment =
+        readScoreAdjustment(adjustmentInput);
+
+    const note = noteInput.value.trim();
+
+    const originalAdjustment =
+        Number(row.dataset.originalAdjustment);
+
+    const originalNote =
+        row.dataset.originalNote;
+
+    const points =
+        Number(row.dataset.fplPoints);
+
+    const transferCost =
+        Number(row.dataset.transferCost);
+
+    const valid = (
+        adjustment !== null &&
+        note.length <= 1000
+    );
+
+    const changed = (
+        adjustment !== originalAdjustment ||
+        note !== originalNote
+    );
+
+    if (changed) {
+
+        dirtyScoreRows.add(row);
+
+    } else {
+
+        dirtyScoreRows.delete(row);
+
+    }
+
+    adjustmentInput.setCustomValidity(
+        adjustment === null
+            ? "Enter a valid whole number."
+            : ""
+    );
+
+    noteInput.setCustomValidity(
+        note.length > 1000
+            ? "Notes must not exceed 1000 characters."
+            : ""
+    );
+
+    const displayTotals = (
+        row.dataset.hasScore === "true" ||
+        changed
+    );
+
+    row.querySelector(".score-total").textContent =
+        valid && displayTotals
+            ? String(points + adjustment)
+            : "-";
+
+    row.querySelector(".score-net").textContent =
+        valid && displayTotals
+            ? String(points + adjustment - transferCost)
+            : "-";
+
+    row.classList.toggle(
+        "score-adjusted-row",
+        adjustment !== null && adjustment !== 0
+    );
+
+    saveButton.disabled = !(
+        canEditSelectedGameweek() &&
+        valid &&
+        changed &&
+        !scoreSaving
+    );
+
+}
+
+
+function updateScoreEditingControls() {
+
+    const editable =
+        canEditSelectedGameweek() && !scoreSaving;
+
+    document.querySelectorAll(
+        "#scoreManagementTable tbody tr[data-player-id]"
+    ).forEach(row => {
+
+        row.querySelector(".score-adjustment")
+            .disabled = !editable;
+
+        row.querySelector(".score-note")
+            .disabled = !editable;
+
+        updateScoreRowState(row);
+
+    });
+
+    const controlsLocked =
+        scoreSaving || !importStateReady;
+
+    document.getElementById("gameweekSelector")
+        .disabled = controlsLocked;
+
+    document.getElementById("showInactivePlayers")
+        .disabled = controlsLocked;
+
+    document.getElementById("refreshScoresButton")
+        .disabled = controlsLocked || scoreLoading;
+
+}
+
+
+async function saveScoreRow(row) {
+
+    if (
+        scoreSaving ||
+        !canEditSelectedGameweek() ||
+        !dirtyScoreRows.has(row) ||
+        !row.isConnected
+    ) {
+        return;
+    }
+
+    const playerId = Number(row.dataset.playerId);
+    const gameweek = Number(row.dataset.gameweek);
+    const seasonId = scorePageSeason.id;
+
+    if (gameweek !== selectedGameweek) {
+        return;
+    }
+
+    const adjustmentInput =
+        row.querySelector(".score-adjustment");
+
+    const noteInput =
+        row.querySelector(".score-note");
+
+    const saveButton =
+        row.querySelector(".save-score-button");
+
+    const adjustment =
+        readScoreAdjustment(adjustmentInput);
+
+    const note = noteInput.value.trim();
+
+    if (adjustment === null) {
+
+        adjustmentInput.reportValidity();
+
+        return;
+
+    }
+
+    if (note.length > 1000) {
+
+        noteInput.reportValidity();
+
+        return;
+
+    }
+
+    const player = scorePagePlayers.find(
+        item => item.player_id === playerId
+    );
+
+    const playerName =
+        player?.players.name ?? `Player ${playerId}`;
+
+    scoreSaving = true;
+
+    updateScoreEditingControls();
+
+    saveButton.textContent = "Saving...";
+
+    setScoreMessage(
+        "scoreTableMessage",
+        `Saving adjustment for ${playerName}...`
+    );
+
+    try {
+
+        const savedScore = await saveGameweekScore(
+            seasonId,
+            playerId,
+            gameweek,
+            adjustment,
+            note || null
+        );
+
+        const existingIndex = gameweekScores.findIndex(
+            score => score.player_id === playerId
+        );
+
+        if (existingIndex >= 0) {
+
+            gameweekScores[existingIndex] = savedScore;
+
+        } else {
+
+            gameweekScores.push(savedScore);
+
+        }
+
+        row.dataset.originalAdjustment =
+            String(savedScore.adjustment);
+
+        row.dataset.originalNote =
+            savedScore.note ?? "";
+
+        row.dataset.fplPoints =
+            String(savedScore.fpl_points);
+
+        row.dataset.transferCost =
+            String(savedScore.transfer_cost);
+
+        row.dataset.hasScore = "true";
+
+        adjustmentInput.value =
+            String(savedScore.adjustment);
+
+        noteInput.value =
+            savedScore.note ?? "";
+
+        const imported = hasImportedScore(savedScore);
+
+        row.cells[1].textContent =
+            imported ? savedScore.fpl_points : "-";
+
+        row.cells[1].classList.toggle(
+            "score-missing",
+            !imported
+        );
+
+        row.cells[4].textContent =
+            imported ? savedScore.transfer_cost : "-";
+
+        row.cells[4].classList.toggle(
+            "score-missing",
+            !imported
+        );
+
+        const playerCell = row.cells[0];
+
+        playerCell.textContent = playerName;
+
+        const details = [];
+
+        if (player && !player.active) {
+            details.push("Inactive");
+        }
+
+        if (!imported) {
+            details.push("Not imported");
+        }
+
+        if (details.length > 0) {
+
+            const detail = document.createElement("small");
+
+            detail.className = "score-player-detail";
+            detail.textContent = details.join(" | ");
+
+            playerCell.appendChild(detail);
+
+        }
+
+        dirtyScoreRows.delete(row);
+
+        renderGameweekStatus();
+
+        setScoreMessage(
+            "scoreTableMessage",
+            `Adjustment and note saved for ${playerName}.`,
+            "success"
+        );
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error("Score adjustment save failed:", error);
+
+        setScoreMessage(
+            "scoreTableMessage",
+            `Unable to save ${playerName}: ${error.message}`,
+            "error"
+        );
+
+    } finally {
+
+        scoreSaving = false;
+
+        saveButton.textContent = "Save";
+
+        updateScoreEditingControls();
+        updateImportControls();
+
+    }
+
+}
+
+// ====================== IMPORT JOB SUBMISSION ======================
+
+function isImportBusy() {
+
+    return Boolean(
+        importSubmitting ||
+        importMonitoring ||
+        (
+            activeImportJob &&
+            ["queued", "running"].includes(
+                activeImportJob.status
+            )
+        )
+    );
+
+}
+
+function getSelectedCaptainGameweek() {
+
+    const value = Number(
+        document.getElementById(
+            "captainGameweekSelector"
+        ).value
+    );
+
+    if (
+        !scorePageSeason ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > scorePageSeason.currentGameweek
+    ) {
+        return null;
+    }
+
+    return value;
+
+}
+
+function isValidImportPreview(
+    job,
+    jobType,
+    gameweek = null
+) {
+
+    if (
+        !job ||
+        !scorePageSeason ||
+        job.status !== "succeeded" ||
+        job.mode !== "preview" ||
+        job.job_type !== jobType ||
+        job.season_id !== scorePageSeason.id ||
+        job.result?.preview?.ready_to_import !== true
+    ) {
+        return false;
+    }
+
+    if (
+        job.result.preview.database_gameweek !==
+        scorePageSeason.currentGameweek
+    ) {
+        return false;
+    }
+
+    if (
+        jobType === "captains" &&
+        (
+            job.gameweek !== gameweek ||
+            gameweek === null ||
+            job.result.preview.chip_removal_count !== 0
+        )
+    ) {
+        return false;
+    }
+
+    return true;
+
+}
+
+function invalidateImportPreviews() {
+
+    scoreImportPreview = null;
+    captainImportPreview = null;
+
+    updateImportControls();
+
+}
+
+function updateImportControls() {
+
+    const available = Boolean(
+        scorePageSeason &&
+        importStateReady &&
+        !isImportBusy() &&
+        !scoreSaving &&
+        !importResultLoading &&
+        !scoreSessionExpired
+    );
+
+    const captainGameweek =
+        getSelectedCaptainGameweek();
+
+    document.getElementById("previewScoresButton")
+        .disabled = !available;
+
+    document.getElementById("importFplButton")
+        .disabled = !(
+            available &&
+            isValidImportPreview(
+                scoreImportPreview,
+                "scores"
+            )
+        );
+
+    document.getElementById("captainGameweekSelector")
+        .disabled = !(
+            available &&
+            scorePageSeason.currentGameweek > 0
+        );
+
+    document.getElementById("previewCaptainsButton")
+        .disabled = !(
+            available &&
+            captainGameweek !== null
+        );
+
+    document.getElementById("importCaptainDataButton")
+        .disabled = !(
+            available &&
+            isValidImportPreview(
+                captainImportPreview,
+                "captains",
+                captainGameweek
+            )
+        );
+
+    updateImportHistoryControls();
+
+    document.getElementById(
+        "dismissImportResultButton"
+    ).disabled =
+        isImportBusy() ||
+        importResultLoading ||
+        !importStateReady ||
+        scoreSessionExpired;
+
+}
+
+function setupImportEvents() {
+
+    document.getElementById("previewScoresButton")
+        .addEventListener("click", async () => {
+
+            await startImportOperation(
+                "scores",
+                "preview"
+            );
+
+        });
+
+    document.getElementById("importFplButton")
+        .addEventListener("click", async () => {
+
+            await startImportOperation(
+                "scores",
+                "import"
+            );
+
+        });
+
+    document.getElementById("previewCaptainsButton")
+        .addEventListener("click", async () => {
+
+            await startImportOperation(
+                "captains",
+                "preview"
+            );
+
+        });
+
+    document.getElementById("importCaptainDataButton")
+        .addEventListener("click", async () => {
+
+            await startImportOperation(
+                "captains",
+                "import"
+            );
+
+        });
+
+    document.getElementById("captainGameweekSelector")
+        .addEventListener("change", () => {
+
+            const hadPreview = Boolean(captainImportPreview);
+
+            captainImportPreview = null;
+
+            if (hadPreview) {
+
+                dismissImportResults();
+
+                setScoreMessage(
+                    "scorePageMessage",
+                    "Captain gameweek changed. " +
+                    "Run a new preview before confirming an import.",
+                    "warning"
+                );
+
+            }
+
+            updateImportControls();
+
+        });
+
+
+}
+
+async function startImportOperation(jobType, mode) {
+
+    if (
+        !scorePageSeason ||
+        !importStateReady ||
+        isImportBusy() ||
+        importResultLoading ||
+        scoreSessionExpired ||
+        scoreSaving ||
+        !["scores", "captains"].includes(jobType) ||
+        !["preview", "import"].includes(mode)
+    ) {
+        return;
+    }
+
+    const seasonId = scorePageSeason.id;
+
+    const gameweek = jobType === "captains"
+        ? getSelectedCaptainGameweek()
+        : null;
+
+    if (
+        jobType === "captains" &&
+        gameweek === null
+    ) {
+        return;
+    }
+
+    if (hasUnsavedScoreChanges()) {
+
+        setScoreMessage(
+            "scorePageMessage",
+            "Save or discard your outstanding score " +
+            "adjustments before starting an import operation.",
+            "warning"
+        );
+
+        return;
+
+    }
+
+    if (mode === "import") {
+
+        const preview = jobType === "scores"
+            ? scoreImportPreview
+            : captainImportPreview;
+
+        if (!isValidImportPreview(
+            preview,
+            jobType,
+            gameweek
+        )) {
+
+            setScoreMessage(
+                "scorePageMessage",
+                "A new successful preview is required.",
+                "warning"
+            );
+
+            return;
+
+        }
+
+        const operation = jobType === "scores"
+            ? "season scores"
+            : `captains and chips for gameweek ${gameweek}`;
+
+        const confirmed = window.confirm(
+            `Import ${operation} for ` +
+            `${scorePageSeason.name}?\n\n` +
+            "The backend will retrieve and validate " +
+            "the latest FPL data again before saving.\n\n" +
+            "Do you want to continue?"
+        );
+
+        if (!confirmed) {
+            return;
+        }
+
+    }
+
+    importSubmitting = true;
+    let submissionUncertain = false;
+
+    invalidateImportPreviews();
+    updateScoreEditingControls();
+
+    setScoreMessage(
+        "scorePageMessage",
+        "Submitting background job..."
+    );
+
+    try {
+
+        const currentSeason = await getActiveSeason();
+
+        if (
+            currentSeason.id !== seasonId ||
+            currentSeason.currentGameweek !==
+                scorePageSeason.currentGameweek
+        ) {
+
+            throw new Error(
+                "The active season or current gameweek " +
+                "has changed. Refresh the page and " +
+                "run a new preview."
+            );
+
+        }
+
+        const job = await submitImportJob(
+            jobType,
+            mode,
+            seasonId,
+            gameweek,
+            mode === "import"
+        );
+
+        activeImportJob = job;
+
+        setScoreMessage(
+            "scorePageMessage",
+            "Background job submitted successfully.",
+            "success"
+        );
+
+        startImportJobMonitoring(job);
+        void loadImportHistory();
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Import job submission failed:",
+            error
+        );
+
+        // A failed HTTP response does not necessarily
+        // mean the server failed to create the job.
+        // Require recovery before allowing another job.
+
+        importStateReady = false;
+        submissionUncertain = true;
+
+        setScoreMessage(
+            "scorePageMessage",
+            `Unable to confirm job submission: ${error.message}. ` +
+            "Checking for an active background job...",
+            "warning"
+        );
+
+    } finally {
+
+        importSubmitting = false;
+
+        if (submissionUncertain) {
+
+            await recoverActiveImportJob();
+            await loadImportHistory();
+
+            if (importStateReady && !isImportBusy()) {
+
+                setScoreMessage(
+                    "scorePageMessage",
+                    "No active background job was found. " +
+                    "Check import history before trying again. " +
+                    "A new preview is required.",
+                    "warning"
+                );
+
+            }
+
+        }
+
+        updateImportControls();
+        updateScoreEditingControls();
+
+    }
+
+}
+
+// ====================== IMPORT JOB MONITORING ======================
+
+function isTerminalImportJob(job) {
+
+    return Boolean(
+        job &&
+        ["succeeded", "failed", "interrupted"]
+            .includes(job.status)
+    );
+
+}
+
+function formatImportJobOperation(job) {
+
+    const operation = job.job_type === "scores"
+        ? "Season scores"
+        : `Captains and chips - GW ${job.gameweek}`;
+
+    const mode = job.mode === "preview"
+        ? "Preview"
+        : "Import";
+
+    return `${operation} - ${mode}`;
+
+}
+
+function formatImportJobStage(stage) {
+
+    if (!stage) {
+        return "-";
+    }
+
+    return stage
+        .split("_")
+        .map(word =>
+            word.charAt(0).toUpperCase() +
+            word.slice(1)
+        )
+        .join(" ");
+
+}
+
+function renderImportJobStatus(job) {
+
+    const panel =
+        document.getElementById("fplImportStatus");
+
+    panel.hidden = false;
+
+    document.getElementById("fplImportStatusTitle")
+        .textContent = formatImportJobOperation(job);
+
+    const status =
+        document.getElementById("importJobStatus");
+
+    status.textContent =
+        formatImportJobStage(job.status);
+
+    status.className =
+        `import-job-status import-job-status-${job.status}`;
+
+    document.getElementById("importJobOperation")
+        .textContent = formatImportJobOperation(job);
+
+    document.getElementById("importJobStage")
+        .textContent = formatImportJobStage(job.stage);
+
+    const total = job.total_players ?? 0;
+    const processed = job.processed_players ?? 0;
+
+    document.getElementById("importJobProgressText")
+        .textContent = `${processed} / ${total} players`;
+
+    const progress =
+        document.getElementById("importJobProgress");
+
+    if (total > 0) {
+
+        progress.value = Math.min(
+            100,
+            Math.max(0, processed / total * 100)
+        );
+
+    } else if (isTerminalImportJob(job)) {
+
+        progress.value = 0;
+
+    } else {
+
+        progress.removeAttribute("value");
+
+    }
+
+    document.getElementById("importJobMessage")
+        .textContent = job.message ?? "";
+
+    const errorElement =
+        document.getElementById("importJobError");
+
+    const errorMessage = job.error_message ||
+        (
+            job.status === "interrupted"
+                ? "The background job was interrupted."
+                : job.status === "failed"
+                    ? "The background job failed."
+                    : ""
+        );
+
+    errorElement.textContent = errorMessage;
+    errorElement.hidden = !errorMessage;
+
+    document.getElementById("dismissImportResultButton")
+        .disabled = (
+            !isTerminalImportJob(job) ||
+            importMonitoring
+        );
+
+}
+
+function stopImportJobMonitoring() {
+
+    importMonitorGeneration++;
+
+    if (importPollTimer !== null) {
+
+        window.clearTimeout(importPollTimer);
+
+        importPollTimer = null;
+
+    }
+
+    importMonitoring = false;
+
+}
+
+function startImportJobMonitoring(job) {
+
+    stopImportJobMonitoring();
+
+    activeImportJob = job;
+    importMonitoring = true;
+
+    document.getElementById("fplImportSummary")
+        .replaceChildren();
+
+    document.getElementById("fplImportPlayers")
+        .replaceChildren();
+
+    renderImportJobStatus(job);
+
+    updateImportControls();
+    updateScoreEditingControls();
+
+    const generation = importMonitorGeneration;
+
+    void pollImportJob(job.id, generation);
+
+}
+
+async function pollImportJob(jobId, generation) {
+
+    if (generation !== importMonitorGeneration) {
+        return;
+    }
+
+    importPollTimer = null;
+
+    try {
+
+        const job = await getImportJob(jobId);
+
+        if (generation !== importMonitorGeneration) {
+            return;
+        }
+
+        activeImportJob = job;
+
+        renderImportJobStatus(job);
+
+        if (isTerminalImportJob(job)) {
+
+            stopImportJobMonitoring();
+
+            renderImportJobStatus(job);
+
+            await handleCompletedImportJob(job);
+
+            return;
+
+        }
+
+        importPollTimer = window.setTimeout(
+            () => pollImportJob(jobId, generation),
+            IMPORT_POLL_INTERVAL_MS
+        );
+
+    } catch (error) {
+
+        if (generation !== importMonitorGeneration) {
+            return;
+        }
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Import job monitoring failed:",
+            error
+        );
+
+        document.getElementById("importJobMessage")
+            .textContent =
+                "Unable to retrieve job progress. " +
+                "The background job may still be running. " +
+                "Retrying in 5 seconds...";
+
+        importPollTimer = window.setTimeout(
+            () => pollImportJob(jobId, generation),
+            IMPORT_RETRY_INTERVAL_MS
+        );
+
+    }
+
+}
+
+async function handleCompletedImportJob(job) {
+
+    activeImportJob = null;
+    importStateReady = false;
+
+    invalidateImportPreviews();
+
+    updateScoreEditingControls();
+
+    try {
+
+        renderImportJobResults(job);
+
+        setScoreMessage(
+            "scorePageMessage",
+            "Refreshing dashboard information..."
+        );
+
+        // Retrieve the latest season and player data.
+
+        await loadScoreSeason();
+
+        // Following a successful score import,
+        // display the latest imported gameweek.
+
+        if (
+            job.status === "succeeded" &&
+            job.mode === "import" &&
+            job.job_type === "scores" &&
+            job.season_id === scorePageSeason.id
+        ) {
+
+            selectedGameweek = Math.max(
+                1,
+                scorePageSeason.currentGameweek
+            );
+
+            document.getElementById("gameweekSelector")
+                .value = String(selectedGameweek);
+
+        }
+
+        // Reload the selected gameweek.
+
+        if (selectedGameweek !== null) {
+
+            await loadGameweekScores(
+                selectedGameweek
+            );
+
+        }
+
+        // Check whether another administrator has
+        // started a background job.
+
+        const currentJob = await getActiveImportJob();
+
+        if (currentJob) {
+
+            activeImportJob = currentJob;
+
+            importStateReady = true;
+
+            setScoreMessage(
+                "scorePageMessage",
+                "Another background job is active. " +
+                "Monitoring its progress."
+            );
+
+            startImportJobMonitoring(currentJob);
+
+            return;
+
+        }
+
+        // Only a successful preview for the current
+        // season can enable an import operation.
+
+        if (
+            job.status === "succeeded" &&
+            job.mode === "preview"
+        ) {
+
+            if (
+                job.job_type === "scores" &&
+                isValidImportPreview(job, "scores")
+            ) {
+
+                scoreImportPreview = job;
+
+            } else if (
+                job.job_type === "captains" &&
+                isValidImportPreview(
+                    job,
+                    "captains",
+                    getSelectedCaptainGameweek()
+                )
+            ) {
+
+                captainImportPreview = job;
+
+            }
+
+        }
+
+        importStateReady = true;
+
+        if (job.status === "succeeded") {
+
+            if (job.mode === "preview") {
+
+                const ready = Boolean(
+                    scoreImportPreview ||
+                    captainImportPreview
+                );
+
+                setScoreMessage(
+                    "scorePageMessage",
+                    ready
+                        ? "Preview completed. Ready for confirmation."
+                        : "Preview completed. Import is not currently permitted.",
+                    ready ? "success" : "warning"
+                );
+
+            } else {
+
+                setScoreMessage(
+                    "scorePageMessage",
+                    "Import completed successfully.",
+                    "success"
+                );
+
+            }
+
+        } else {
+
+            setScoreMessage(
+                "scorePageMessage",
+                `Background job ${job.status}. ` +
+                "Review the job results before trying again.",
+                job.status === "failed"
+                    ? "error"
+                    : "warning"
+            );
+
+        }
+
+        if (!scoreDataLoaded) {
+
+            setScoreMessage(
+                "scorePageMessage",
+                "Job completed, but the score table " +
+                "could not be refreshed. Use Refresh Scores.",
+                "warning"
+            );
+
+        }
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Import completion handling failed:",
+            error
+        );
+
+        importStateReady = false;
+
+        setScoreMessage(
+            "scorePageMessage",
+            "Unable to refresh the dashboard: " +
+            error.message +
+            ". Refresh the page before continuing.",
+            "error"
+        );
+
+    } finally {
+
+        updateImportControls();
+        updateScoreEditingControls();
+
+        await loadImportHistory();
+
+    }
+
+}
+
+// ====================== IMPORT JOB RESULTS ======================
+
+function createImportSummaryCard(container, label, value) {
+
+    const card = document.createElement("div");
+
+    card.className = "import-summary-card";
+
+    const labelElement = document.createElement("span");
+
+    labelElement.textContent = label;
+
+    const valueElement = document.createElement("strong");
+
+    valueElement.textContent = String(value ?? "-");
+
+    card.append(labelElement, valueElement);
+
+    container.appendChild(card);
+
+}
+
+function createImportResultMessage(
+    container,
+    message,
+    ready
+) {
+
+    const element = document.createElement("p");
+
+    element.className = ready
+        ? "import-result-message import-result-ready"
+        : "import-result-message import-result-blocked";
+
+    element.textContent = message;
+
+    container.appendChild(element);
+
+}
+
+function renderImportJobResults(job, historical = false) {
+
+    const summary =
+        document.getElementById("fplImportSummary");
+
+    const players =
+        document.getElementById("fplImportPlayers");
+
+    summary.replaceChildren();
+    players.replaceChildren();
+
+    if (job.status !== "succeeded") {
+
+        createImportResultMessage(
+            summary,
+            "The background job did not complete successfully.",
+            false
+        );
+
+        return;
+
+    }
+
+    const preview = job.result?.preview;
+    const imported = job.result?.import;
+
+    if (!preview) {
+
+        createImportResultMessage(
+            summary,
+            "Detailed job results are unavailable.",
+            false
+        );
+
+        return;
+
+    }
+
+    const heading = document.createElement("h3");
+
+    heading.textContent = job.mode === "preview"
+        ? "Preview Summary"
+        : "Import Summary";
+
+    summary.appendChild(heading);
+
+    const grid = document.createElement("div");
+
+    grid.className = "import-summary-grid";
+
+    summary.appendChild(grid);
+
+    const addCard = (label, value) => {
+
+        createImportSummaryCard(
+            grid,
+            label,
+            value
+        );
+
+    };
+
+    addCard(
+        "Season",
+        preview.season_code
+    );
+
+    addCard(
+        "Players validated",
+        `${preview.players_validated} / ${preview.total_players}`
+    );
+
+    addCard(
+        "Database gameweek",
+        preview.database_gameweek
+    );
+
+    addCard(
+        "FPL gameweek",
+        preview.fpl_gameweek
+    );
+
+    if (job.job_type === "scores") {
+
+        addCard(
+            "Score records",
+            imported?.score_records_processed ??
+                preview.score_records
+        );
+
+        addCard(
+            "New records",
+            imported?.new_count ??
+                preview.new_count
+        );
+
+        addCard(
+            "Changed records",
+            imported?.changed_count ??
+                preview.changed_count
+        );
+
+        addCard(
+            "Unchanged records",
+            imported?.unchanged_count ??
+                preview.unchanged_count
+        );
+
+    } else if (job.job_type === "captains") {
+
+        addCard(
+            "Selected gameweek",
+            preview.gameweek
+        );
+
+        addCard(
+            "Captain changes",
+            imported?.changed_captains_count ??
+                preview.changed_captains_count
+        );
+
+        addCard(
+            "Chip additions",
+            imported?.chip_insert_count ??
+                preview.chip_insert_count
+        );
+
+        addCard(
+            "Chip updates",
+            imported?.chip_update_count ??
+                preview.chip_update_count
+        );
+
+        addCard(
+            "Chip removals",
+            imported?.chip_removal_count ??
+                preview.chip_removal_count
+        );
+
+    }
+
+    if (job.mode === "preview") {
+
+        renderImportEligibility(
+            summary,
+            job,
+            preview,
+            historical
+        );
+
+    } else if (imported) {
+
+        const timestamp = job.job_type === "scores"
+            ? imported.scores_last_imported_at
+            : imported.captains_last_imported_at;
+
+        addCard(
+            "Players imported",
+            imported.players_imported
+        );
+
+        addCard(
+            "Import completed",
+            formatScoreTimestamp(timestamp)
+        );
+
+        if (job.job_type === "scores") {
+
+            addCard(
+                "Updated gameweek",
+                imported.current_gameweek
+            );
+
+            addCard(
+                "Gameweek records processed",
+                imported.gameweek_records_processed
+            );
+
+        }
+
+        createImportResultMessage(
+            summary,
+            "Import completed successfully. " +
+            "The database changes have been committed.",
+            true
+        );
+
+    } else {
+
+        createImportResultMessage(
+            summary,
+            "The job completed but the import result " +
+            "is unavailable. Refresh the dashboard " +
+            "to verify the current database state.",
+            false
+        );
+
+    }
+
+    renderImportPlayerResults(
+        players,
+        job,
+        preview.players ?? []
+    );
+
+}
+
+
+function renderImportEligibility(
+    container,
+    job,
+    preview,
+    historical = false
+) {
+
+    if (preview.ready_to_import === true) {
+
+        if (historical) {
+
+            createImportResultMessage(
+                container,
+                "Historical preview completed successfully. " +
+                "This result is read-only. " +
+                "Run a new preview before confirming an import.",
+                true
+            );
+
+        } else {
+
+            createImportResultMessage(
+                container,
+                "Preview completed successfully. " +
+                "All required player data has been validated. " +
+                "The preview is eligible for import.",
+                true
+            );
+
+        }
+
+        return;
+
+    }
+
+    if (
+        job.job_type === "captains" &&
+        preview.chip_removal_count > 0
+    ) {
+
+        createImportResultMessage(
+            container,
+            "Import blocked: one or more existing chips " +
+            "would be removed. Automatic chip removal " +
+            "is not permitted.",
+            false
+        );
+
+        return;
+
+    }
+
+    createImportResultMessage(
+        container,
+        "Import blocked. Review the individual player " +
+        "validation results and resolve the reported " +
+        "issues before running another preview.",
+        false
+    );
+
+}
+
+function renderImportPlayerResults(container, job, players) {
+
+    const heading = document.createElement("h3");
+
+    heading.textContent = "Player Validation Results";
+
+    container.appendChild(heading);
+
+    if (players.length === 0) {
+
+        const message = document.createElement("p");
+
+        message.textContent =
+            "No individual player results are available.";
+
+        container.appendChild(message);
+
+        return;
+
+    }
+
+    const isScores = job.job_type === "scores";
+
+    const headers = isScores
+        ? [
+            "Player",
+            "Status",
+            "New",
+            "Changed",
+            "Unchanged",
+            "Details"
+        ]
+        : [
+            "Player",
+            "Status",
+            "Captain",
+            "Points",
+            "Multiplier",
+            "Captain Change",
+            "Chip",
+            "Details"
+        ];
+
+    const table = document.createElement("table");
+
+    table.className = "import-player-results-table";
+
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+
+    for (const header of headers) {
+
+        const th = document.createElement("th");
+
+        th.textContent = header;
+        th.scope = "col";
+
+        headerRow.appendChild(th);
+
+    }
+
+    thead.appendChild(headerRow);
+
+    const tbody = document.createElement("tbody");
+
+    for (const player of players) {
+
+        const row = document.createElement("tr");
+
+        const ready = player.status === "ready";
+        const removalBlocked = player.chip_action === "remove";
+
+        function addCell(value, className = "") {
+
+            const cell = document.createElement("td");
+
+            cell.textContent = value ?? "—";
+
+            if (className) {
+                cell.className = className;
+            }
+
+            row.appendChild(cell);
+
+            return cell;
+
+        }
+
+        addCell(player.name, "import-player-name");
+
+        if (removalBlocked) {
+
+            addCell("Blocked", "import-player-warning");
+
+            row.classList.add("import-player-warning-row");
+
+        } else if (ready) {
+
+            addCell("Ready", "import-player-ready");
+
+        } else if (player.status === "skipped") {
+
+            addCell("Skipped", "import-player-warning");
+
+            row.classList.add("import-player-warning-row");
+
+        } else {
+
+            addCell(
+                formatImportJobStage(player.status),
+                "import-player-failed"
+            );
+
+            row.classList.add("import-player-failed-row");
+
+        }
+
+        if (isScores) {
+
+            addCell(
+                ready ? player.new_count : "—",
+                "import-player-number"
+            );
+
+            addCell(
+                ready ? player.changed_count : "—",
+                "import-player-number"
+            );
+
+            addCell(
+                ready ? player.unchanged_count : "—",
+                "import-player-number"
+            );
+
+        } else {
+
+            const captain = player.captain;
+
+            addCell(
+                ready ? captain?.captain_name : "—"
+            );
+
+            addCell(
+                ready ? captain?.captain_points : "—",
+                "import-player-number"
+            );
+
+            addCell(
+                ready ? captain?.captain_multiplier : "—",
+                "import-player-number"
+            );
+
+            addCell(
+                ready
+                    ? (player.captain_changed
+                        ? "Changed"
+                        : "Unchanged")
+                    : "—"
+            );
+
+            const action = player.chip_action ?? "none";
+            const currentChip = captain?.chip ?? "—";
+            const previousChip = player.previous_chip ?? "—";
+
+            const chipDescriptions = {
+
+                none: "—",
+
+                unchanged: `${currentChip} (Unchanged)`,
+
+                insert: `${currentChip} (New)`,
+
+                update: `${previousChip} → ${currentChip}`,
+
+                remove: `${previousChip} (Removal blocked)`
+
+            };
+
+            let chipClass = "";
+
+            if (action === "insert" || action === "update") {
+                chipClass = "import-player-ready";
+            }
+
+            if (action === "remove") {
+                chipClass = "import-player-warning";
+            }
+
+            addCell(
+                ready
+                    ? (chipDescriptions[action] ?? action)
+                    : "—",
+                chipClass
+            );
+
+        }
+
+        addCell(
+            player.message || "—",
+            "import-player-details"
+        );
+
+        tbody.appendChild(row);
+
+    }
+
+    table.append(thead, tbody);
+
+    container.appendChild(table);
+
+}
+
+
+// ====================== IMPORT JOB RECOVERY ======================
+
+async function recoverActiveImportJob() {
+
+    if (scoreSessionExpired) {
+        return;
+    }
+
+    importStateReady = false;
+
+    updateImportControls();
+    updateScoreEditingControls();
+
+    setScoreMessage(
+        "scorePageMessage",
+        "Checking for active background jobs..."
+    );
+
+    try {
+
+        const job = await getActiveImportJob();
+
+        if (job) {
+
+            activeImportJob = job;
+
+            invalidateImportPreviews();
+
+            importStateReady = true;
+
+            setScoreMessage(
+                "scorePageMessage",
+                "An existing background job was found. " +
+                "Monitoring its progress."
+            );
+
+            startImportJobMonitoring(job);
+
+            return;
+
+        }
+
+        activeImportJob = null;
+
+        importStateReady = true;
+
+        setScoreMessage(
+            "scorePageMessage"
+        );
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Active import job recovery failed:",
+            error
+        );
+
+        importStateReady = false;
+
+        setScoreMessage(
+            "scorePageMessage",
+            "Unable to check background job status: " +
+            error.message +
+            ". Refresh the page before continuing.",
+            "error"
+        );
+
+    } finally {
+
+        updateImportControls();
+        updateScoreEditingControls();
+
+    }
+
+}
+
+
+// ====================== IMPORT HISTORY ======================
+
+async function loadImportHistory() {
+
+    if (importHistoryLoading || scoreSessionExpired) {
+        return;
+    }
+
+    importHistoryLoading = true;
+
+    const refreshButton =
+        document.getElementById(
+            "refreshImportHistoryButton"
+        );
+
+    refreshButton.disabled = true;
+
+    setScoreMessage(
+        "importHistoryMessage",
+        "Loading import history..."
+    );
+
+    try {
+
+        const jobs = await getImportJobs(
+            IMPORT_HISTORY_LIMIT
+        );
+
+        importHistoryJobs = jobs;
+
+        renderImportHistory();
+
+        setScoreMessage(
+            "importHistoryMessage",
+            jobs.length > 0
+                ? `Showing ${jobs.length} most recent background jobs.`
+                : "No background jobs have been recorded."
+        );
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Import history retrieval failed:",
+            error
+        );
+
+        setScoreMessage(
+            "importHistoryMessage",
+            "Unable to retrieve import history: " +
+            error.message,
+            "error"
+        );
+
+    } finally {
+
+        importHistoryLoading = false;
+
+        refreshButton.disabled = scoreSessionExpired;
+
+    }
+
+}
+
+
+function renderImportHistory() {
+
+    const tbody = document.querySelector(
+        "#importHistoryTable tbody"
+    );
+
+    tbody.replaceChildren();
+
+    if (importHistoryJobs.length === 0) {
+
+        const row = document.createElement("tr");
+
+        const cell = document.createElement("td");
+
+        cell.colSpan = 8;
+
+        cell.textContent =
+            "No import history is available.";
+
+        row.appendChild(cell);
+
+        tbody.appendChild(row);
+
+        return;
+
+    }
+
+    for (const job of importHistoryJobs) {
+
+        const row = document.createElement("tr");
+
+        row.dataset.jobId = job.id;
+
+        createScoreCell(
+            row,
+            formatScoreTimestamp(job.created_at)
+        );
+
+        createScoreCell(
+            row,
+            job.season_code
+        );
+
+        createScoreCell(
+            row,
+            formatImportJobOperation(job)
+        );
+
+        createScoreCell(
+            row,
+            job.job_type === "scores"
+                ? "All"
+                : job.gameweek ?? "-"
+        );
+
+        const statusCell =
+            document.createElement("td");
+
+        const status =
+            document.createElement("span");
+
+        status.className =
+            `import-job-status import-job-status-${job.status}`;
+
+        status.textContent =
+            formatImportJobStage(job.status);
+
+        statusCell.appendChild(status);
+
+        row.appendChild(statusCell);
+
+        createScoreCell(
+            row,
+            `${job.processed_players ?? 0} / ` +
+            `${job.total_players ?? 0}`
+        );
+
+        createScoreCell(
+            row,
+            job.requested_by_username ?? "-"
+        );
+
+        const actionCell =
+            document.createElement("td");
+
+        const viewButton =
+            document.createElement("button");
+
+        viewButton.type = "button";
+
+        viewButton.textContent = "View";
+
+        viewButton.className =
+            "view-import-job-button";
+
+        viewButton.dataset.jobId = job.id;
+
+        viewButton.disabled =
+            isImportBusy() ||
+            importResultLoading ||
+            !importStateReady ||
+            scoreSessionExpired;
+
+        viewButton.addEventListener("click", async () => {
+
+            await viewHistoricalImportJob(job.id);
+
+        });
+
+        actionCell.appendChild(viewButton);
+
+        row.appendChild(actionCell);
+
+        tbody.appendChild(row);
+
+    }
+
+}
+
+function setupImportHistoryEvents() {
+
+    document.getElementById(
+        "refreshImportHistoryButton"
+    ).addEventListener("click", async () => {
+
+        await loadImportHistory();
+
+    });
+
+    document.getElementById(
+        "dismissImportResultButton"
+    ).addEventListener("click", () => {
+
+        dismissImportResults();
+
+    });
+
+}
+
+
+// ====================== HISTORICAL JOB RESULTS ======================
+
+function updateImportHistoryControls() {
+
+    const locked =
+        isImportBusy() ||
+        importResultLoading ||
+        !importStateReady ||
+        scoreSessionExpired;
+
+    document.querySelectorAll(
+        ".view-import-job-button"
+    ).forEach(button => {
+
+        button.disabled = locked;
+
+    });
+
+}
+
+
+async function viewHistoricalImportJob(jobId) {
+
+    if (
+        isImportBusy() ||
+        importResultLoading ||
+        !importStateReady ||
+        scoreSessionExpired
+    ) {
+        return;
+    }
+
+    importResultLoading = true;
+
+    updateImportHistoryControls();
+    updateImportControls();
+
+    setScoreMessage(
+        "importHistoryMessage",
+        "Retrieving background job results..."
+    );
+
+    try {
+
+        const job = await getImportJob(jobId);
+
+        if (isImportBusy() || !importStateReady) {
+            return;
+        }
+
+        if (!isTerminalImportJob(job)) {
+
+            await recoverActiveImportJob();
+
+            setScoreMessage(
+                "importHistoryMessage",
+                "This job has not completed. " +
+                "Check the live progress panel or refresh history.",
+                "warning"
+            );
+
+            return;
+
+        }
+
+        // Historical previews must never authorise
+        // a new import operation.
+
+        invalidateImportPreviews();
+
+        renderImportJobStatus(job);
+        renderImportJobResults(job, true);
+
+        document.getElementById(
+            "fplImportStatusTitle"
+        ).textContent =
+            "Historical Result - " +
+            formatImportJobOperation(job);
+
+        document.getElementById(
+            "fplImportStatus"
+        ).scrollIntoView({
+            behavior: "smooth",
+            block: "start"
+        });
+
+        setScoreMessage(
+            "importHistoryMessage",
+            "Historical job results displayed."
+        );
+
+    } catch (error) {
+
+        if (handleScoreSessionError(error)) {
+            return;
+        }
+
+        console.error(
+            "Historical job retrieval failed:",
+            error
+        );
+
+        setScoreMessage(
+            "importHistoryMessage",
+            "Unable to retrieve job results: " +
+            error.message,
+            "error"
+        );
+
+    } finally {
+
+        importResultLoading = false;
+
+        updateImportHistoryControls();
+        updateImportControls();
+
+    }
+
+}
+
+function dismissImportResults() {
+
+    if (
+        isImportBusy() ||
+        importResultLoading ||
+        !importStateReady
+    ) {
+        return;
+    }
+
+    invalidateImportPreviews();
+
+    document.getElementById(
+        "fplImportStatus"
+    ).hidden = true;
+
+    document.getElementById(
+        "fplImportSummary"
+    ).replaceChildren();
+
+    document.getElementById(
+        "fplImportPlayers"
+    ).replaceChildren();
+
+    document.getElementById(
+        "importJobError"
+    ).textContent = "";
+
+    document.getElementById(
+        "importJobError"
+    ).hidden = true;
+
+    setScoreMessage("scorePageMessage");
+
+}
+
+
+// ====================== SESSION EXPIRY ======================
+
+function handleScoreSessionError(error) {
+
+    if (error?.status !== 401) {
+        return false;
+    }
+
+    if (scoreSessionExpired) {
+        return true;
+    }
+
+    scoreSessionExpired = true;
+
+    importStateReady = false;
+
+    stopImportJobMonitoring();
+
+    activeImportJob = null;
+
+    invalidateImportPreviews();
+
+    updateScoreEditingControls();
+
+    setScoreMessage(
+        "scorePageMessage",
+        "Your administrator session has expired. " +
+        "Please log in again.",
+        "warning"
+    );
+
+    let message =
+        "Your administrator session has expired.\n\n" +
+        "Any running background import will continue " +
+        "whilst the backend remains operational.\n\n";
+
+    if (hasUnsavedScoreChanges()) {
+
+        message +=
+            "Unsaved score adjustments will be lost.\n\n";
+
+    }
+
+    message += "Please log in again.";
+
+    window.alert(message);
+
+    // The user has been warned about unsaved changes.
+    // Avoid a second beforeunload confirmation.
+
+    dirtyScoreRows.clear();
+
+    scoreSaving = false;
+
+    window.location.replace("index.html");
+
+    return true;
+
+}

@@ -103,16 +103,10 @@ async function getGameweekScores(seasonId, gameweek) {
 
     console.log("admin-data.js: getGameweekScores Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .select("*")
-            .eq("season_id", seasonId)
-            .eq("gameweek", gameweek);
-    if (error)
-        throw error;
+    return await apiGet(
+        `/seasons/${seasonId}/scores?gameweek=${encodeURIComponent(gameweek)}`
+    );
 
-    return data;
 }
 
 async function setupCompetitionPeriods(seasonId) {
@@ -203,114 +197,26 @@ async function getGameweekChips(seasonId, gameweek) {
     );
 }
 
-async function getPlayerSeasonScoreData(seasonId, playerId) {
-
-    console.log("admin-data.js: getScoreData Called");
-
-    const {data, error} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .select("gameweek, adjustment, note")
-            .eq("season_id", seasonId)
-            .eq("player_id", playerId);
-        if (error)
-            throw error;
-
-    return data ?? [];
-}
-
-async function getCaptainData(seasonId) {
-
-    console.log("admin-data.js: getCaptainData Called");
-
-    const {data, error} =
-    await supabaseClient
-        .from("gameweek_scores")
-        .select(`
-            id,
-            player_id,
-            gameweek,
-            captain_name,
-            captain_points,
-            captain_multiplier
-        `)
-        .eq("season_id", seasonId);
-    if (error)
-        throw error;
-
-    return data ?? [];
-}
-
-async function savePlayerChip(seasonId, playerId, gameweek, chip) {
-
-    console.log("admin-data.js: savePlayerChip Called");
-
-    const {error} =
-        await supabaseClient
-            .from("player_chips")
-            .upsert({
-                season_id: seasonId,
-                player_id: playerId,
-                gameweek: gameweek,
-                chip: chip
-            }, {
-                onConflict: "season_id,player_id,gameweek"
-            });
-
-    return error;
-}
-
 // ====================== UPDATE TABLES ======================
 
-async function saveGameweekScore(seasonId, playerId, gameweek, adjustment, note) {
+async function saveGameweekScore(
+    seasonId,
+    playerId,
+    gameweek,
+    adjustment,
+    note
+) {
 
     console.log("admin-data.js: saveGameweekScore Called");
 
-    const {data: existing, error: existingError} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .select(`id, fpl_points`)
-            .eq("season_id", seasonId)
-            .eq("player_id", playerId)
-            .eq("gameweek", gameweek)
-            .maybeSingle();
-    if (existingError)
-        throw existingError;
+    return await apiPut(
+        `/seasons/${seasonId}/scores/${playerId}/${gameweek}/adjustment`,
+        {
+            adjustment: adjustment,
+            note: note
+        }
+    );
 
-    // ==========================================
-    // EXISTING SCORE
-    // ==========================================
-
-    if (existing) {
-        const {error} =
-            await supabaseClient
-                .from("gameweek_scores")
-                .update({adjustment: adjustment, note: note})
-                .eq("id", existing.id);
-        if (error)
-            throw error;
-
-        return;
-    }
-
-    // ==========================================
-    // NEW SCORE RECORD
-    // ==========================================
-
-    const {error} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .insert({
-                season_id: seasonId,
-                player_id: playerId,
-                gameweek: gameweek,
-                fpl_points: 0,
-                transfer_cost: 0,
-                adjustment: adjustment,
-                note: note
-            });
-    if (error)
-        throw error;
 }
 
 async function saveSeasonPlayer(
@@ -331,18 +237,6 @@ async function saveSeasonPlayer(
             active: active
         }
     );
-}
-
-async function upsertPlayerSeasonScores(scoreRows) {
-
-    console.log("admin-data.js: upsertPlayerSeasonScores Called");
-
-    const {error} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .upsert(scoreRows, {onConflict: "season_id,player_id,gameweek"});
-    if (error)
-        throw error;
 }
 
 async function upsertHistoricalPeriodScores(
@@ -404,36 +298,69 @@ async function updateSeason(
     );
 }
 
-// ================ SCORES AND CAPTAIN IMPORT ===================
+// ====================== IMPORT JOBS ======================
 
-async function updateScoresTimestamp(importTime, seasonID) {
+async function submitImportJob(
+    jobType,
+    mode,
+    seasonId,
+    gameweek = null,
+    confirmImport = false
+) {
 
-    console.log("admin-data.js: updateScoresTimestamp Called");
+    console.log("admin-data.js: submitImportJob Called");
 
-    const {error} =
-        await supabaseClient
-            .from("seasons")
-            .update({scores_last_imported_at: importTime})
-            .eq("id", seasonID);
-    if (error)
-        throw error;
+    const request = {
+        job_type: jobType,
+        mode: mode,
+        season_id: seasonId,
+        confirm_import: confirmImport
+    };
+
+    if (gameweek !== null) {
+
+        request.gameweek = gameweek;
+
+    }
+
+    return await apiPost(
+        "/imports/jobs",
+        request
+    );
+
 }
 
-async function updateCaptainData(captainName, captainPoints, captainMultiplier, job) {
+async function getImportJob(jobId) {
 
-    console.log("admin-data.js: updateCaptainData Called");
+    console.log("admin-data.js: getImportJob Called");
 
-    const {error} =
-        await supabaseClient
-            .from("gameweek_scores")
-            .update({
-                captain_name: captainName,
-                captain_points: captainPoints,
-                captain_multiplier: captainMultiplier})
-            .eq("id", job);
-    if (error)
-        throw error;
+    return await apiGet(
+        `/imports/jobs/${encodeURIComponent(jobId)}`
+    );
+
 }
+
+async function getActiveImportJob() {
+
+    console.log("admin-data.js: getActiveImportJob Called");
+
+    return await apiGet(
+        "/imports/jobs/active"
+    );
+
+}
+
+async function getImportJobs(limit = 20) {
+
+    console.log("admin-data.js: getImportJobs Called");
+
+    return await apiGet(
+        `/imports/jobs?limit=${encodeURIComponent(limit)}`
+    );
+
+}
+
+
 
 // =================== INSERT INTO TABLES =======================
 
