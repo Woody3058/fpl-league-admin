@@ -180,15 +180,9 @@ async function getSeasonChips(seasonId) {
 
     console.log("admin-data.js: getSeasonChips Called");
 
-    const {data, error} =
-        await supabaseClient
-            .from("player_chips")
-            .select(`id, player_id, gameweek, chip`)
-            .eq("season_id", seasonId);
-    if (error)
-        throw error;
-
-    return data ?? [];
+    return await apiGet(
+        `/seasons/${seasonId}/chips`
+    );
 }
 
 async function loadPrizeSettings(seasonId) {
@@ -218,16 +212,9 @@ async function getGameweekChips(seasonId, gameweek) {
 
     console.log("admin-data.js: getGameweekChips Called");
 
-    const {data, error} =
-    await supabaseClient
-        .from("player_chips")
-        .select(`player_id, chip`)
-        .eq("season_id", seasonId)
-        .eq("gameweek", gameweek);
-    if (error)
-        throw error;
-
-    return data ?? [];
+    return await apiGet(
+        `/seasons/${seasonId}/chips?gameweek=${encodeURIComponent(gameweek)}`
+    );
 }
 
 async function getPlayerSeasonScoreData(seasonId, playerId) {

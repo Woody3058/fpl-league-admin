@@ -627,6 +627,16 @@ button:disabled {
     font-size: 0.8125rem;
 }
 
+/* ==================== CHIP PAGE MESSAGE ==================== */
+
+#chipPageMessage {
+    margin: 10px 0;
+}
+
+#chipPageMessage:empty {
+    display: none;
+}
+
 /* ================================ CHIPS PAGE - MOBILE ================================ */
 
 @media (max-width: 700px) {
