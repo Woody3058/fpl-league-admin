@@ -345,16 +345,20 @@ async function upsertPlayerSeasonScores(scoreRows) {
         throw error;
 }
 
-async function upsertHistoricalPeriodScores(records) {
+async function upsertHistoricalPeriodScores(
+    seasonId,
+    records,
+    overwriteExisting = false
+) {
 
-    console.log("admin-data.js: upsertHistoricalPeriodScores Called");
+    return await apiPost(
+        `/seasons/${seasonId}/period-scores/import`,
+        {
+            records: records,
+            overwrite_existing: overwriteExisting
+        }
+    );
 
-    const {error} =
-        await supabaseClient
-            .from("period_scores")
-            .upsert(records, {onConflict: "season_id,period,player_id"});
-    if (error)
-        throw error;
 }
 
 async function savePrizeSettings(seasonId, settings) {
