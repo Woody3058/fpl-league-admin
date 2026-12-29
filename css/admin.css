@@ -631,35 +631,6 @@ button:disabled {
     overflow-wrap: anywhere;
 }
 
-.fpl-import-player {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 0;
-}
-
-.fpl-import-icon {
-    width: 22px;
-    text-align: center;
-    font-weight: bold;
-}
-
-.fpl-import-success {
-    color: #166534;
-}
-
-.fpl-import-retry {
-    color: #92400e;
-}
-
-.fpl-import-failed {
-    color: #b91c1c;
-}
-
-.fpl-import-skipped {
-    color: #64748b;
-}
-
 /* ========================================== SPINNER =========================================== */
 
 .fpl-spinner {

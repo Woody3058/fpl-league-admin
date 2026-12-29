@@ -116,13 +116,6 @@ async function apiPatch(endpoint, data) {
 
 }
 
-async function apiDelete(endpoint, data) {
-
-    return apiRequest(endpoint, "DELETE", data);
-
-}
-
-
 // ==================== AUTHENTICATION ====================
 
 async function apiLogin(username, password) {
