@@ -179,6 +179,17 @@ async function getSeasonChips(seasonId) {
     );
 }
 
+async function getSeasonChipAvailability(seasonId) {
+
+    console.log(
+        "admin-data.js: getSeasonChipAvailability Called"
+    );
+
+    return await apiGet(
+        `/seasons/${seasonId}/chip-availability`
+    );
+}
+
 async function loadPrizeSettings(seasonId) {
 
     console.log("admin-data.js: loadPrizeSettings Called");
@@ -198,6 +209,28 @@ async function getGameweekChips(seasonId, gameweek) {
 }
 
 // ====================== UPDATE TABLES ======================
+
+async function saveSeasonChipAvailability(
+    seasonId,
+    windows
+) {
+
+    console.log(
+        "admin-data.js: saveSeasonChipAvailability Called"
+    );
+
+    return await apiPut(
+        `/seasons/${seasonId}/chip-availability`,
+        {
+            windows: windows.map(window => ({
+                chip: window.chip,
+                chip_set: window.chip_set,
+                start_gameweek: window.start_gameweek,
+                end_gameweek: window.end_gameweek
+            }))
+        }
+    );
+}
 
 async function saveGameweekScore(
     seasonId,

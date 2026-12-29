@@ -14,7 +14,7 @@
 
     <link
         rel="stylesheet"
-        href="css/admin.css?v=1.7"
+        href="css/admin.css?v=1.9"
     >
 </head>
 
@@ -72,17 +72,192 @@
 
 </nav>
 
+
 <main class="admin-main">
+
+    <!-- CHIP AVAILABILITY MANAGEMENT -->
 
     <section class="admin-panel">
 
         <div class="admin-panel-header">
 
-            <h2>Chip Usage - <span id="chipSeasonName"></span></h2>
+            <div class="admin-panel-title">
+
+                <h2>Chip Management</h2>
+
+                <p class="page-description">
+                    Manage season-specific chip availability
+                    and review player chip usage.
+                </p>
+
+            </div>
+
+            <div class="admin-filter">
+
+                <label for="chipSeasonSelector">
+                    Season:
+                </label>
+
+                <select
+                    id="chipSeasonSelector"
+                    disabled
+                >
+                </select>
+
+            </div>
 
         </div>
 
-        <p id="chipPageMessage" role="status"></p>
+        <p
+            id="chipPageMessage"
+            role="status"
+        ></p>
+
+        <div class="chip-availability-header">
+
+            <h3>Chip Availability</h3>
+
+            <span
+                id="chipAvailabilityStatus"
+                class="chip-availability-status"
+                role="status"
+            >
+                Loading...
+            </span>
+
+        </div>
+
+        <p class="page-description">
+            Configure the gameweek windows in which
+            each chip allocation can be used.
+            Each window represents one allocation
+            per player.
+        </p>
+
+        <div class="chip-availability-summary">
+
+            <span>
+                Season Gameweeks:
+                <strong id="chipSeasonGameweeks">
+                    &mdash;
+                </strong>
+            </span>
+
+            <span>
+                Configured Windows:
+                <strong id="chipWindowCount">
+                    &mdash;
+                </strong>
+            </span>
+
+            <span>
+                Chips per Player:
+                <strong id="chipAllocationCount">
+                    &mdash;
+                </strong>
+            </span>
+
+        </div>
+
+        <p
+            id="chipAvailabilityEmpty"
+            class="chip-availability-empty"
+            hidden
+        >
+            No chip availability windows have been
+            configured for this season.
+            Select Add Window to begin.
+        </p>
+
+        <div
+            id="chipAvailabilityTableContainer"
+            class="table-container"
+            hidden
+        >
+
+            <table id="chipAvailabilityTable">
+
+                <thead>
+
+                    <tr>
+                        <th scope="col">Chip</th>
+                        <th scope="col">Set</th>
+                        <th scope="col">Start GW</th>
+                        <th scope="col">End GW</th>
+                        <th scope="col">Action</th>
+                    </tr>
+
+                </thead>
+
+                <tbody>
+                </tbody>
+
+            </table>
+
+        </div>
+
+        <div class="chip-availability-actions">
+
+            <button
+                id="addChipWindowButton"
+                type="button"
+                disabled
+            >
+                + Add Window
+            </button>
+
+            <div class="chip-save-actions">
+
+                <span
+                    id="chipUnsavedChanges"
+                    class="chip-unsaved-changes"
+                    role="status"
+                    hidden
+                >
+                    Unsaved changes
+                </span>
+
+                <button
+                    id="resetChipAvailabilityButton"
+                    type="button"
+                    disabled
+                >
+                    Reset Changes
+                </button>
+
+                <button
+                    id="saveChipAvailabilityButton"
+                    class="chip-save-button"
+                    type="button"
+                    disabled
+                >
+                    Save Changes
+                </button>
+
+            </div>
+
+        </div>
+
+        <p
+            id="chipAvailabilityMessage"
+            role="status"
+        ></p>
+
+    </section>
+
+
+    <!-- CHIP USAGE SUMMARY -->
+
+    <section class="admin-panel">
+
+        <div class="admin-panel-header">
+
+            <h2>
+                Chip Usage -
+                <span id="chipSeasonName"></span>
+            </h2>
+
+        </div>
 
         <div class="chip-summary">
 
@@ -93,11 +268,11 @@
                 </span>
 
                 <strong id="chipsUsedCount">
-                    —
+                    &mdash;
                 </strong>
 
                 <small>
-                    This season
+                    Used / allocated this season
                 </small>
 
             </div>
@@ -109,11 +284,11 @@
                 </span>
 
                 <strong id="chipPlayersCount">
-                    —
+                    &mdash;
                 </strong>
 
                 <small>
-                    Used / available this season
+                    Players / active season players
                 </small>
 
             </div>
@@ -125,46 +300,60 @@
                 </span>
 
                 <strong id="latestChipPlayer">
-                    —
+                    &mdash;
                 </strong>
 
                 <small id="latestChipDetails">
-                    —
+                    &mdash;
                 </small>
 
             </div>
 
         </div>
 
+    </section>
+
+
+    <!-- PLAYER CHIP OVERVIEW -->
+
+    <section class="admin-panel">
+
+        <div class="admin-panel-header">
+
+            <h2>Player Chip Overview</h2>
+
+        </div>
+
+        <p class="page-description">
+            Chip usage is allocated according to
+            the saved season availability windows.
+            Only active season players are displayed.
+        </p>
+
+        <p
+            id="chipOverviewMessage"
+            role="status"
+        ></p>
+
         <div class="table-container">
 
             <table id="chipOverviewTable">
+
                 <thead>
+
                     <tr>
-                        <th>
-                            Player
-                        </th>
-
-                        <th>
-                            Wildcard
-                        </th>
-
-                        <th>
-                            Free Hit
-                        </th>
-
-                        <th>
-                            Bench Boost
-                        </th>
-
-                        <th>
-                            Triple Captain
-                        </th>
+                        <th scope="col">Player</th>
+                        <th scope="col">Wildcard</th>
+                        <th scope="col">Free Hit</th>
+                        <th scope="col">Bench Boost</th>
+                        <th scope="col">Triple Captain</th>
                     </tr>
+
                 </thead>
 
                 <tbody>
                 </tbody>
+
             </table>
 
         </div>
@@ -179,8 +368,8 @@
 
     <script src="js/api.js?v=1.7"></script>
     <script src="js/admin-common.js?v=1.7"></script>
-    <script src="js/admin-data.js?v=1.7"></script>
-    <script src="js/chips.js?v=1.7"></script>
+    <script src="js/admin-data.js?v=1.8"></script>
+    <script src="js/chips.js?v=1.10"></script>
 
 </body>
 
