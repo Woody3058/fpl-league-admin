@@ -2363,6 +2363,10 @@ function renderImportPlayerResults(container, job, players) {
         th.textContent = header;
         th.scope = "col";
 
+        if (["New", "Changed", "Unchanged", "Points", "Multiplier"].includes(header)) {
+            th.classList.add("import-player-number");
+        }
+
         headerRow.appendChild(th);
 
     }
