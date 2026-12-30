@@ -82,6 +82,28 @@ loginForm.addEventListener("submit", async event => {
 });
 
 
+// ===================== PUBLIC SITE ======================
+
+function setupPublicSiteLink() {
+
+    const link = document.getElementById("publicSiteLink");
+
+    if (!link) {
+
+        return;
+
+    }
+
+    if (window.location.origin === "http://127.0.0.1:8010") {
+
+        link.href = "/public/";
+
+    }
+
+}
+
+
 // ======================== START =========================
 
+setupPublicSiteLink();
 checkExistingLogin();
