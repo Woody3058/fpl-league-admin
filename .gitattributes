@@ -1,0 +1,5 @@
+# Preserve original third-party files byte-for-byte.
+# Required for SHA256 and Subresource Integrity verification.
+
+/js/vendor/sheetjs/*.js -text
+/js/vendor/sheetjs/LICENSE -text
