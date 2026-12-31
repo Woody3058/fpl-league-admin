@@ -472,9 +472,7 @@ function createScoreCell(row, value, className = "") {
 }
 
 function hasImportedScore(score) {
-
-    return Boolean(score && score.imported_at);
-
+    return Boolean(score && score.fpl_imported === true);
 }
 
 
