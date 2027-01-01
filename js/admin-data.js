@@ -331,6 +331,27 @@ async function updateSeason(
     );
 }
 
+// ====================== GAMEWEEK IMPORT STATUS ======================
+
+async function getImportEligibility() {
+
+    console.log("admin-data.js: getImportEligibility Called");
+
+    return await apiGet(
+        "/imports/eligibility"
+    );
+}
+
+async function getSeasonGameweeks(seasonId) {
+
+    console.log("admin-data.js: getSeasonGameweeks Called");
+
+    return await apiGet(
+        `/seasons/${encodeURIComponent(seasonId)}/gameweeks`
+    );
+}
+
+
 // ====================== IMPORT JOBS ======================
 
 async function submitImportJob(

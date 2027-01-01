@@ -75,124 +75,66 @@
 
 <main class="admin-main scores-dashboard">
 
-    <!-- ==================== SEASON SCORE IMPORT ==================== -->
+    <!-- ==================== GAMEWEEK IMPORTS ==================== -->
 
     <section class="admin-panel">
 
         <div class="admin-panel-header">
-
             <div class="admin-panel-title">
-
-                <h2>
-                    FPL Score Management -
-                    <span id="scoreSeasonName">Loading...</span>
-                </h2>
-
+                <h2>FPL Score Management - <span id="scoreSeasonName">Loading...</span></h2>
                 <p class="page-description">
-                    Current gameweek:
-                    <strong id="scoreCurrentGameweek">-</strong>
-                    |
-                    Active players:
-                    <strong id="scoreActivePlayerCount">-</strong>
+                    Current gameweek: <strong id="scoreCurrentGameweek">-</strong> |
+                    Active players: <strong id="scoreActivePlayerCount">-</strong>
                 </p>
-
             </div>
-
+            <button id="refreshEligibilityButton" type="button" disabled>
+                Refresh Eligibility
+            </button>
         </div>
 
-        <div
-            id="scorePageMessage"
-            role="status"
-            aria-live="polite"
-        ></div>
+        <div id="scorePageMessage" role="status" aria-live="polite"></div>
+        <p id="eligibilityMessage" role="status" aria-live="polite">Checking eligibility...</p>
 
-        <h3>Import FPL Season Scores</h3>
-
+        <h3>Import Captain and Chip Selections</h3>
         <p class="page-description">
-            Retrieve and validate season scores for all active
-            players before confirming an import.
+            Import original captain, vice-captain and chip selections before final results.
+            This operation does not publish scores.
         </p>
-
         <div class="import-timestamps">
-
-            <div>
-                Scores last updated:
-                <strong id="scoresLastImported">Never</strong>
+            <div>Selections last imported for gameweek:
+                <strong id="selectionsLastImported">Unavailable</strong>
             </div>
-
         </div>
-
+        <p id="selectionsEligibility" class="page-description" role="status" aria-live="polite"></p>
         <div class="score-import-actions">
-
-            <button
-                id="previewScoresButton"
-                type="button"
-                disabled
-            >
-                Preview Season Scores
-            </button>
-
-            <button
-                id="importFplButton"
-                class="confirm-import-button"
-                type="button"
-                disabled
-            >
-                Confirm Score Import
-            </button>
-
+            <label for="selectionsGameweekSelector">Gameweek</label>
+            <select id="selectionsGameweekSelector" disabled></select>
+            <button id="previewSelectionsButton" type="button" disabled>Preview Selections</button>
+            <button id="confirmSelectionsButton" class="confirm-import-button"
+                type="button" disabled>Confirm Selections Import</button>
         </div>
 
     </section>
 
-    <!-- ==================== CAPTAIN AND CHIP IMPORT ==================== -->
-
     <section class="admin-panel">
 
-        <h2>Import Captains and Chips</h2>
-
+        <h2>Import Final Gameweek Results</h2>
         <p class="page-description">
-            Retrieve captain selections, captain points and chips
-            for a completed gameweek.
+            Import final scores, transfer costs, original selections, effective captain
+            results and confirmed chip usage.
         </p>
-
         <div class="import-timestamps">
-
-            <div>
-                Captains last updated:
-                <strong id="captainsLastImported">Never</strong>
+            <div>Results last imported for gameweek:
+                <strong id="resultsLastImported">Unavailable</strong>
             </div>
-
         </div>
-
+        <p id="resultsEligibility" class="page-description" role="status" aria-live="polite"></p>
         <div class="score-import-actions">
-
-            <label for="captainGameweekSelector">
-                Gameweek
-            </label>
-
-            <select
-                id="captainGameweekSelector"
-                disabled
-            ></select>
-
-            <button
-                id="previewCaptainsButton"
-                type="button"
-                disabled
-            >
-                Preview Captains and Chips
-            </button>
-
-            <button
-                id="importCaptainDataButton"
-                class="confirm-import-button"
-                type="button"
-                disabled
-            >
-                Confirm Captain Import
-            </button>
-
+            <label for="resultsGameweekSelector">Gameweek</label>
+            <select id="resultsGameweekSelector" disabled></select>
+            <button id="previewResultsButton" type="button" disabled>Preview Results</button>
+            <button id="confirmResultsButton" class="confirm-import-button"
+                type="button" disabled>Confirm Results Import</button>
         </div>
 
     </section>
@@ -338,6 +280,16 @@
         >
 
             <div class="gameweek-data-status-item">
+                <span>Results publication</span>
+                <strong id="gameweekPublicationStatus">-</strong>
+            </div>
+
+            <div class="gameweek-data-status-item">
+                <span>Original selections</span>
+                <strong id="gameweekSelectionsStatus">-</strong>
+            </div>
+
+            <div class="gameweek-data-status-item">
 
                 <span>Scores</span>
 
@@ -349,7 +301,7 @@
 
             <div class="gameweek-data-status-item">
 
-                <span>Captains</span>
+                <span>Effective captains</span>
 
                 <strong id="gameweekCaptainStatus">
                     -
@@ -480,8 +432,8 @@
 
     <script src="js/api.js?v=1.7"></script>
     <script src="js/admin-common.js?v=1.7"></script>
-    <script src="js/admin-data.js?v=1.7"></script>
-    <script src="js/scores.js?v=1.9"></script>
+    <script src="js/admin-data.js?v=1.8"></script>
+    <script src="js/scores.js?v=2.0"></script>
 
 </body>
 

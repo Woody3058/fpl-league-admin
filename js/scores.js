@@ -20,8 +20,34 @@ const dirtyScoreRows = new Set();
 
 let activeImportJob = null;
 
-let scoreImportPreview = null;
-let captainImportPreview = null;
+let resultsImportPreview = null;
+let selectionsImportPreview = null;
+let importEligibility = null;
+let eligibilityLoading = false;
+let initialImportSelection = true;
+let seasonGameweeks = new Map();
+let gameweekStatusRequest = 0;
+
+const IMPORT_WORKFLOWS = Object.freeze({
+    selections: {
+        selector: "selectionsGameweekSelector",
+        preview: "previewSelectionsButton",
+        confirm: "confirmSelectionsButton",
+        timestamp: "selectionsLastImported",
+        timestampField: "selections_last_imported_at",
+        reason: "selectionsEligibility",
+        label: "captain and chip selections"
+    },
+    results: {
+        selector: "resultsGameweekSelector",
+        preview: "previewResultsButton",
+        confirm: "confirmResultsButton",
+        timestamp: "resultsLastImported",
+        timestampField: "results_last_imported_at",
+        reason: "resultsEligibility",
+        label: "final gameweek results"
+    }
+});
 
 let importSubmitting = false;
 let importMonitoring = false;
@@ -61,6 +87,7 @@ async function initialiseScoresPage() {
         setupLogout();
 
         await loadScoreSeason();
+        if (scoreSessionExpired) return;
 
         setupScorePageEvents();
 
@@ -77,6 +104,8 @@ async function initialiseScoresPage() {
 
         }
 
+        await refreshImportEligibility();
+        if (scoreSessionExpired) return;
         await recoverActiveImportJob();
         await loadImportHistory();
 
@@ -149,33 +178,51 @@ function formatScoreTimestamp(value) {
 async function loadScoreSeason() {
 
     const season = await getActiveSeason();
-
     const players = await getAllSeasonPlayers(season.id);
+
+    if (scorePageSeason && scorePageSeason.id !== season.id) {
+        selectedGameweek = null;
+        importEligibility = null;
+        initialImportSelection = true;
+        seasonGameweeks = new Map();
+        invalidateImportPreviews();
+    }
 
     scorePageSeason = season;
     scorePagePlayers = players;
 
-    document.getElementById("scoreSeasonName")
-        .textContent = season.name;
-
-    document.getElementById("scoreCurrentGameweek")
-        .textContent = season.currentGameweek;
-
-    document.getElementById("scoreActivePlayerCount")
-        .textContent = players.filter(player => player.active).length;
-
-    document.getElementById("scoresLastImported")
-        .textContent = formatScoreTimestamp(
-            season.scores_last_imported_at
-        );
-
-    document.getElementById("captainsLastImported")
-        .textContent = formatScoreTimestamp(
-            season.captains_last_imported_at
-        );
+    document.getElementById("scoreSeasonName").textContent = season.name;
+    document.getElementById("scoreCurrentGameweek").textContent =
+        season.currentGameweek;
+    document.getElementById("scoreActivePlayerCount").textContent =
+        players.filter(player => player.active).length;
 
     populateScoreGameweekSelectors();
+    await refreshSeasonGameweeks();
+}
 
+async function refreshSeasonGameweeks() {
+    const seasonId = scorePageSeason.id;
+    const request = ++gameweekStatusRequest;
+
+    try {
+        const rows = await getSeasonGameweeks(seasonId);
+        if (request !== gameweekStatusRequest || scorePageSeason.id !== seasonId) {
+            return;
+        }
+        if (!Array.isArray(rows) || rows.some(row => row.season_id !== seasonId)) {
+            throw new Error("Invalid gameweek status response.");
+        }
+        seasonGameweeks = new Map(rows.map(row => [row.gameweek, row]));
+    } catch (error) {
+        if (request !== gameweekStatusRequest) return;
+        seasonGameweeks = new Map();
+        if (handleScoreSessionError(error)) return;
+        console.error("Gameweek status retrieval failed:", error);
+    }
+
+    if (scoreDataLoaded) renderGameweekStatus();
+    updateImportControls();
 }
 
 
@@ -183,78 +230,28 @@ async function loadScoreSeason() {
 
 function populateScoreGameweekSelectors() {
 
-    const scoreSelector =
-        document.getElementById("gameweekSelector");
+    const total = scorePageSeason.totalGameweeks;
+    const current = Math.min(total, Math.max(1, scorePageSeason.currentGameweek));
+    const scoreSelector = document.getElementById("gameweekSelector");
 
-    const captainSelector =
-        document.getElementById("captainGameweekSelector");
-
-    const previousGameweek = selectedGameweek;
-
-    const previousCaptainGameweek =
-        Number(captainSelector.value);
-
-    scoreSelector.replaceChildren();
-    captainSelector.replaceChildren();
-
-    for (
-        let gameweek = 1;
-        gameweek <= scorePageSeason.totalGameweeks;
-        gameweek++
-    ) {
-
-        const option = new Option(
-            `Gameweek ${gameweek}`,
-            String(gameweek)
-        );
-
-        scoreSelector.add(option);
-
+    function populate(selector, previous) {
+        selector.replaceChildren();
+        for (let gameweek = 1; gameweek <= total; gameweek++) {
+            selector.add(new Option(`Gameweek ${gameweek}`, String(gameweek)));
+        }
+        const value = Number.isInteger(previous) && previous >= 1 && previous <= total
+            ? previous : current;
+        selector.value = String(value);
+        return value;
     }
 
-    for (
-        let gameweek = 1;
-        gameweek <= scorePageSeason.currentGameweek;
-        gameweek++
-    ) {
-
-        const option = new Option(
-            `Gameweek ${gameweek}`,
-            String(gameweek)
-        );
-
-        captainSelector.add(option);
-
-    }
-
-    selectedGameweek = (
-        previousGameweek !== null &&
-        previousGameweek >= 1 &&
-        previousGameweek <= scorePageSeason.totalGameweeks
-    )
-        ? previousGameweek
-        : Math.max(1, scorePageSeason.currentGameweek);
-
-    scoreSelector.value = String(selectedGameweek);
-
-    if (scorePageSeason.currentGameweek > 0) {
-
-        const captainGameweek = (
-            Number.isInteger(previousCaptainGameweek) &&
-            previousCaptainGameweek >= 1 &&
-            previousCaptainGameweek <=
-                scorePageSeason.currentGameweek
-        )
-            ? previousCaptainGameweek
-            : scorePageSeason.currentGameweek;
-
-        captainSelector.value =
-            String(captainGameweek);
-
+    selectedGameweek = populate(scoreSelector, selectedGameweek);
+    for (const workflow of Object.values(IMPORT_WORKFLOWS)) {
+        const selector = document.getElementById(workflow.selector);
+        populate(selector, initialImportSelection ? null : Number(selector.value));
     }
 
     updateScoreEditingControls();
-
 }
 
 
@@ -310,9 +307,10 @@ function setupScorePageEvents() {
 
             if (selectedGameweek !== null) {
 
-                await loadGameweekScores(
-                    selectedGameweek
-                );
+                await Promise.all([
+                    loadGameweekScores(selectedGameweek),
+                    refreshSeasonGameweeks()
+                ]);
 
             }
 
@@ -721,6 +719,9 @@ function renderScoreTable() {
 
 function resetGameweekStatus() {
 
+    document.getElementById("gameweekPublicationStatus").textContent = "-";
+    document.getElementById("gameweekSelectionsStatus").textContent = "-";
+
     document.getElementById("gameweekScoreStatus")
         .textContent = "-";
 
@@ -794,8 +795,31 @@ function renderGameweekStatus() {
             ).join(", ")}`
             : "";
 
-    document.getElementById("gameweekChipStatus")
-        .textContent = String(activeChips.length);
+    const state = seasonGameweeks.get(selectedGameweek);
+    const publication = state?.results_status;
+    const labels = {
+        pending: "Pending",
+        legacy: "Legacy results",
+        published: "Published"
+    };
+
+    document.getElementById("gameweekPublicationStatus").textContent =
+        labels[publication] ?? "Unavailable";
+    document.getElementById("gameweekSelectionsStatus").textContent =
+        !state ? "Unavailable" :
+        state.selections_last_imported_at
+            ? "Imported " + formatScoreTimestamp(state.selections_last_imported_at)
+            : publication === "legacy"
+                ? "Not recorded by new workflow"
+                : "Not imported";
+
+    const chipLabel = publication === "published" ? " confirmed" :
+        publication === "legacy" ? " (legacy)" :
+        publication === "pending" && state.selections_last_imported_at
+            ? " provisional" : " recorded";
+
+    document.getElementById("gameweekChipStatus").textContent =
+        String(activeChips.length) + chipLabel;
 
 }
 
@@ -1045,6 +1069,7 @@ async function saveScoreRow(row) {
 
     scoreSaving = true;
 
+    invalidateImportPreviews();
     updateScoreEditingControls();
 
     saveButton.textContent = "Saving...";
@@ -1195,78 +1220,109 @@ function isImportBusy() {
 
 }
 
-function getSelectedCaptainGameweek() {
-
-    const value = Number(
-        document.getElementById(
-            "captainGameweekSelector"
-        ).value
-    );
-
-    if (
-        !scorePageSeason ||
-        !Number.isInteger(value) ||
-        value < 1 ||
-        value > scorePageSeason.currentGameweek
-    ) {
-        return null;
-    }
-
-    return value;
-
+function getSelectedImportGameweek(jobType) {
+    const workflow = IMPORT_WORKFLOWS[jobType];
+    if (!Object.hasOwn(IMPORT_WORKFLOWS, jobType) || !scorePageSeason) return null;
+    const value = Number(document.getElementById(workflow.selector).value);
+    return Number.isInteger(value) && value >= 1 &&
+        value <= scorePageSeason.totalGameweeks ? value : null;
 }
 
-function isValidImportPreview(
-    job,
-    jobType,
-    gameweek = null
-) {
-
-    if (
-        !job ||
-        !scorePageSeason ||
-        job.status !== "succeeded" ||
-        job.mode !== "preview" ||
-        job.job_type !== jobType ||
-        job.season_id !== scorePageSeason.id ||
-        job.result?.preview?.ready_to_import !== true
-    ) {
-        return false;
+function validateEligibilityResponse(response) {
+    if (!scorePageSeason || response?.season_id !== scorePageSeason.id ||
+        response.database_gameweek !== scorePageSeason.currentGameweek ||
+        response.total_gameweeks !== scorePageSeason.totalGameweeks ||
+        !Array.isArray(response.gameweeks)) {
+        throw new Error("The active season or database gameweek changed. Refresh the page.");
     }
+    return response;
+}
 
-    if (
-        job.result.preview.database_gameweek !==
-        scorePageSeason.currentGameweek
-    ) {
-        return false;
+function getEligibilityRow(jobType, gameweek = getSelectedImportGameweek(jobType)) {
+    if (!Object.hasOwn(IMPORT_WORKFLOWS, jobType) || !scorePageSeason ||
+        importEligibility?.season_id !== scorePageSeason.id ||
+        importEligibility.database_gameweek !== scorePageSeason.currentGameweek) {
+        return null;
     }
+    return importEligibility.gameweeks.find(row => row.gameweek === gameweek) ?? null;
+}
 
-    if (
-        jobType === "captains" &&
-        (
-            job.gameweek !== gameweek ||
-            gameweek === null ||
-            job.result.preview.chip_removal_count !== 0
-        )
-    ) {
-        return false;
+function isGameweekEligible(jobType, gameweek) {
+    return getEligibilityRow(jobType, gameweek)?.[jobType + "_eligible"] === true;
+}
+
+function selectInitialImportGameweeks() {
+    if (!initialImportSelection || !importEligibility) return;
+    const rows = importEligibility.gameweeks;
+    const current = rows.find(row => row.is_current === true);
+    const completed = rows.filter(row => row.results_eligible === true)
+        .sort((a, b) => b.gameweek - a.gameweek)[0];
+    const early = rows.find(row => row.selections_eligible === true) ?? current;
+
+    for (const [type, row] of [["selections", early], ["results", completed ?? current]]) {
+        if (row && Number.isInteger(row.gameweek) && row.gameweek >= 1 &&
+            row.gameweek <= scorePageSeason.totalGameweeks) {
+            document.getElementById(IMPORT_WORKFLOWS[type].selector).value =
+                String(row.gameweek);
+        }
     }
+    initialImportSelection = false;
+}
 
-    return true;
+async function refreshImportEligibility() {
+    if (eligibilityLoading || scoreSessionExpired || !scorePageSeason) return;
 
+    eligibilityLoading = true;
+    importEligibility = null;
+    invalidateImportPreviews();
+
+    setScoreMessage("eligibilityMessage", "Checking official FPL eligibility...");
+
+    try {
+        importEligibility = validateEligibilityResponse(await getImportEligibility());
+        selectInitialImportGameweeks();
+        setScoreMessage("eligibilityMessage",
+            "Official FPL eligibility checked: " +
+            formatScoreTimestamp(importEligibility.checked_at));
+    } catch (error) {
+        importEligibility = null;
+        if (handleScoreSessionError(error)) return;
+        console.error("Import eligibility retrieval failed:", error);
+        setScoreMessage("eligibilityMessage",
+            "Import eligibility unavailable: " + error.message, "warning");
+    } finally {
+        eligibilityLoading = false;
+        updateImportControls();
+    }
+}
+
+function isValidImportPreview(job, jobType, gameweek = null) {
+    const preview = job?.result?.preview;
+    return Boolean(
+        Object.hasOwn(IMPORT_WORKFLOWS, jobType) &&
+        scorePageSeason &&
+        gameweek !== null &&
+        job?.status === "succeeded" &&
+        job.mode === "preview" &&
+        job.job_type === jobType &&
+        job.season_id === scorePageSeason.id &&
+        job.gameweek === gameweek &&
+        preview?.ready_to_import === true &&
+        preview.database_gameweek === scorePageSeason.currentGameweek &&
+        preview.gameweek === gameweek &&
+        (preview.season_id == null || preview.season_id === scorePageSeason.id) &&
+        preview.chip_removal_count === 0 &&
+        isGameweekEligible(jobType, gameweek)
+    );
 }
 
 function invalidateImportPreviews() {
-
-    scoreImportPreview = null;
-    captainImportPreview = null;
-
+    resultsImportPreview = null;
+    selectionsImportPreview = null;
     updateImportControls();
-
 }
 
 function updateImportControls() {
-
     const available = Boolean(
         scorePageSeason &&
         importStateReady &&
@@ -1276,122 +1332,62 @@ function updateImportControls() {
         !scoreSessionExpired
     );
 
-    const captainGameweek =
-        getSelectedCaptainGameweek();
+    for (const [type, workflow] of Object.entries(IMPORT_WORKFLOWS)) {
+        const gameweek = getSelectedImportGameweek(type);
+        const row = getEligibilityRow(type, gameweek);
+        const eligible = row?.[type + "_eligible"] === true;
+        const preview = type === "results" ? resultsImportPreview : selectionsImportPreview;
+        const ready = available && !eligibilityLoading && eligible;
 
-    document.getElementById("previewScoresButton")
-        .disabled = !available;
+        document.getElementById(workflow.selector).disabled =
+            !available || eligibilityLoading;
+        document.getElementById(workflow.preview).disabled = !ready;
+        document.getElementById(workflow.confirm).disabled =
+            !(ready && isValidImportPreview(preview, type, gameweek));
 
-    document.getElementById("importFplButton")
-        .disabled = !(
-            available &&
-            isValidImportPreview(
-                scoreImportPreview,
-                "scores"
-            )
-        );
+        const state = seasonGameweeks.get(gameweek);
+        document.getElementById(workflow.timestamp).textContent =
+            !state ? "Unavailable" :
+            state.results_status === "legacy" && !state[workflow.timestampField]
+                ? "Not recorded (legacy)" : formatScoreTimestamp(state[workflow.timestampField]);
+        const reason = document.getElementById(workflow.reason);
+        reason.textContent = eligible ? "Eligible for import." :
+            row?.[type + "_reason"] ??
+            (eligibilityLoading ? "Checking eligibility..." : "Eligibility unavailable.");
+    }
 
-    document.getElementById("captainGameweekSelector")
-        .disabled = !(
-            available &&
-            scorePageSeason.currentGameweek > 0
-        );
-
-    document.getElementById("previewCaptainsButton")
-        .disabled = !(
-            available &&
-            captainGameweek !== null
-        );
-
-    document.getElementById("importCaptainDataButton")
-        .disabled = !(
-            available &&
-            isValidImportPreview(
-                captainImportPreview,
-                "captains",
-                captainGameweek
-            )
-        );
+    document.getElementById("refreshEligibilityButton").disabled =
+        !available || eligibilityLoading;
 
     updateImportHistoryControls();
-
-    document.getElementById(
-        "dismissImportResultButton"
-    ).disabled =
-        isImportBusy() ||
-        importResultLoading ||
-        !importStateReady ||
-        scoreSessionExpired;
-
+    document.getElementById("dismissImportResultButton").disabled =
+        isImportBusy() || importResultLoading || !importStateReady || scoreSessionExpired;
 }
 
 function setupImportEvents() {
-
-    document.getElementById("previewScoresButton")
-        .addEventListener("click", async () => {
-
-            await startImportOperation(
-                "scores",
-                "preview"
-            );
-
-        });
-
-    document.getElementById("importFplButton")
-        .addEventListener("click", async () => {
-
-            await startImportOperation(
-                "scores",
-                "import"
-            );
-
-        });
-
-    document.getElementById("previewCaptainsButton")
-        .addEventListener("click", async () => {
-
-            await startImportOperation(
-                "captains",
-                "preview"
-            );
-
-        });
-
-    document.getElementById("importCaptainDataButton")
-        .addEventListener("click", async () => {
-
-            await startImportOperation(
-                "captains",
-                "import"
-            );
-
-        });
-
-    document.getElementById("captainGameweekSelector")
-        .addEventListener("change", () => {
-
-            const hadPreview = Boolean(captainImportPreview);
-
-            captainImportPreview = null;
-
+    for (const [type, workflow] of Object.entries(IMPORT_WORKFLOWS)) {
+        document.getElementById(workflow.preview).addEventListener("click", () =>
+            startImportOperation(type, "preview"));
+        document.getElementById(workflow.confirm).addEventListener("click", () =>
+            startImportOperation(type, "import"));
+        document.getElementById(workflow.selector).addEventListener("change", () => {
+            initialImportSelection = false;
+            const hadPreview = Boolean(resultsImportPreview || selectionsImportPreview);
+            invalidateImportPreviews();
             if (hadPreview) {
-
                 dismissImportResults();
-
-                setScoreMessage(
-                    "scorePageMessage",
-                    "Captain gameweek changed. " +
-                    "Run a new preview before confirming an import.",
-                    "warning"
-                );
-
+                setScoreMessage("scorePageMessage",
+                    "Gameweek changed. Run a new preview before confirming an import.",
+                    "warning");
             }
-
-            updateImportControls();
-
         });
+    }
 
-
+    document.getElementById("refreshEligibilityButton").addEventListener("click", async () => {
+        if (isImportBusy() || !importStateReady || eligibilityLoading ||
+            scoreSaving || importResultLoading || scoreSessionExpired) return;
+        await Promise.all([refreshImportEligibility(), refreshSeasonGameweeks()]);
+    });
 }
 
 async function startImportOperation(jobType, mode) {
@@ -1403,7 +1399,8 @@ async function startImportOperation(jobType, mode) {
         importResultLoading ||
         scoreSessionExpired ||
         scoreSaving ||
-        !["scores", "captains"].includes(jobType) ||
+        eligibilityLoading ||
+        !Object.hasOwn(IMPORT_WORKFLOWS, jobType) ||
         !["preview", "import"].includes(mode)
     ) {
         return;
@@ -1411,14 +1408,9 @@ async function startImportOperation(jobType, mode) {
 
     const seasonId = scorePageSeason.id;
 
-    const gameweek = jobType === "captains"
-        ? getSelectedCaptainGameweek()
-        : null;
+    const gameweek = getSelectedImportGameweek(jobType);
 
-    if (
-        jobType === "captains" &&
-        gameweek === null
-    ) {
+    if (gameweek === null || !isGameweekEligible(jobType, gameweek)) {
         return;
     }
 
@@ -1437,9 +1429,9 @@ async function startImportOperation(jobType, mode) {
 
     if (mode === "import") {
 
-        const preview = jobType === "scores"
-            ? scoreImportPreview
-            : captainImportPreview;
+        const preview = jobType === "results"
+            ? resultsImportPreview
+            : selectionsImportPreview;
 
         if (!isValidImportPreview(
             preview,
@@ -1457,9 +1449,8 @@ async function startImportOperation(jobType, mode) {
 
         }
 
-        const operation = jobType === "scores"
-            ? "season scores"
-            : `captains and chips for gameweek ${gameweek}`;
+        const operation = IMPORT_WORKFLOWS[jobType].label +
+            ` for gameweek ${gameweek}`;
 
         const confirmed = window.confirm(
             `Import ${operation} for ` +
@@ -1477,6 +1468,7 @@ async function startImportOperation(jobType, mode) {
 
     importSubmitting = true;
     let submissionUncertain = false;
+    let submissionAttempted = false;
 
     invalidateImportPreviews();
     updateScoreEditingControls();
@@ -1504,6 +1496,18 @@ async function startImportOperation(jobType, mode) {
 
         }
 
+        // Refresh advisory eligibility immediately before job submission.
+        importEligibility = validateEligibilityResponse(await getImportEligibility());
+        setScoreMessage("eligibilityMessage",
+            "Official FPL eligibility checked: " +
+            formatScoreTimestamp(importEligibility.checked_at));
+
+        if (!isGameweekEligible(jobType, gameweek)) {
+            throw new Error(getEligibilityRow(jobType, gameweek)?.[jobType + "_reason"] ||
+                "The selected gameweek is no longer eligible.");
+        }
+
+        submissionAttempted = true;
         const job = await submitImportJob(
             jobType,
             mode,
@@ -1533,6 +1537,14 @@ async function startImportOperation(jobType, mode) {
             "Import job submission failed:",
             error
         );
+
+        if (!submissionAttempted) {
+            importEligibility = null;
+            setScoreMessage("eligibilityMessage",
+                "Eligibility must be refreshed before another import.", "warning");
+            setScoreMessage("scorePageMessage", error.message, "warning");
+            return;
+        }
 
         // A failed HTTP response does not necessarily
         // mean the server failed to create the job.
@@ -1591,17 +1603,15 @@ function isTerminalImportJob(job) {
 }
 
 function formatImportJobOperation(job) {
-
-    const operation = job.job_type === "scores"
-        ? "Season scores"
-        : `Captains and chips - GW ${job.gameweek}`;
-
-    const mode = job.mode === "preview"
-        ? "Preview"
-        : "Import";
-
+    const operations = {
+        scores: "Season scores (legacy)",
+        captains: `Captains and chips (legacy) - GW ${job.gameweek}`,
+        selections: `Captain and chip selections - GW ${job.gameweek}`,
+        results: `Final gameweek results - GW ${job.gameweek}`
+    };
+    const operation = operations[job.job_type] ?? job.job_type;
+    const mode = job.mode === "preview" ? "Preview" : "Import";
     return `${operation} - ${mode}`;
-
 }
 
 function formatImportJobStage(stage) {
@@ -1826,24 +1836,13 @@ async function handleCompletedImportJob(job) {
 
         await loadScoreSeason();
 
-        // Following a successful score import,
-        // display the latest imported gameweek.
-
-        if (
-            job.status === "succeeded" &&
-            job.mode === "import" &&
-            job.job_type === "scores" &&
-            job.season_id === scorePageSeason.id
-        ) {
-
-            selectedGameweek = Math.max(
-                1,
-                scorePageSeason.currentGameweek
-            );
-
-            document.getElementById("gameweekSelector")
-                .value = String(selectedGameweek);
-
+        if (job.status === "succeeded" && job.mode === "import" &&
+            Object.hasOwn(IMPORT_WORKFLOWS, job.job_type) &&
+            job.season_id === scorePageSeason.id &&
+            Number.isInteger(job.gameweek) && job.gameweek >= 1 &&
+            job.gameweek <= scorePageSeason.totalGameweeks) {
+            selectedGameweek = job.gameweek;
+            document.getElementById("gameweekSelector").value = String(selectedGameweek);
         }
 
         // Reload the selected gameweek.
@@ -1855,6 +1854,9 @@ async function handleCompletedImportJob(job) {
             );
 
         }
+
+        await refreshImportEligibility();
+        if (scoreSessionExpired) return;
 
         // Check whether another administrator has
         // started a background job.
@@ -1879,34 +1881,13 @@ async function handleCompletedImportJob(job) {
 
         }
 
-        // Only a successful preview for the current
-        // season can enable an import operation.
-
-        if (
-            job.status === "succeeded" &&
-            job.mode === "preview"
-        ) {
-
-            if (
-                job.job_type === "scores" &&
-                isValidImportPreview(job, "scores")
-            ) {
-
-                scoreImportPreview = job;
-
-            } else if (
-                job.job_type === "captains" &&
-                isValidImportPreview(
-                    job,
-                    "captains",
-                    getSelectedCaptainGameweek()
-                )
-            ) {
-
-                captainImportPreview = job;
-
-            }
-
+        // Only a successful, matching preview can authorise confirmation.
+        if (job.job_type === "results" &&
+            isValidImportPreview(job, "results", getSelectedImportGameweek("results"))) {
+            resultsImportPreview = job;
+        } else if (job.job_type === "selections" &&
+            isValidImportPreview(job, "selections", getSelectedImportGameweek("selections"))) {
+            selectionsImportPreview = job;
         }
 
         importStateReady = true;
@@ -1916,8 +1897,8 @@ async function handleCompletedImportJob(job) {
             if (job.mode === "preview") {
 
                 const ready = Boolean(
-                    scoreImportPreview ||
-                    captainImportPreview
+                    resultsImportPreview ||
+                    selectionsImportPreview
                 );
 
                 setScoreMessage(
@@ -2070,6 +2051,11 @@ function renderImportJobResults(job, historical = false) {
 
         return;
 
+    }
+
+    if (Object.hasOwn(IMPORT_WORKFLOWS, job.job_type)) {
+        renderGameweekImportResults(summary, players, job, preview, imported, historical);
+        return;
     }
 
     const heading = document.createElement("h3");
@@ -2239,6 +2225,155 @@ function renderImportJobResults(job, historical = false) {
         preview.players ?? []
     );
 
+}
+
+
+function renderGameweekImportResults(summary, container, job, preview, imported, historical) {
+    const isResults = job.job_type === "results";
+    const heading = document.createElement("h3");
+    heading.textContent = job.mode === "preview" ? "Preview Summary" : "Import Summary";
+    summary.appendChild(heading);
+
+    const grid = document.createElement("div");
+    grid.className = "import-summary-grid";
+    summary.appendChild(grid);
+    const card = (label, value) => createImportSummaryCard(grid, label, value);
+    const hasPlayers = Array.isArray(preview.players);
+    const players = hasPlayers ? preview.players : [];
+    card("Season", preview.season_code ?? job.season_code);
+    card("Gameweek", job.gameweek);
+    card("Players validated", `${preview.players_validated ?? (hasPlayers ? players.filter(p => p.status === "ready").length : "-")} / ${preview.total_players ?? job.total_players}`);
+    card("Database gameweek", preview.database_gameweek);
+    card("FPL gameweek", preview.fpl_gameweek);
+
+    for (const [label, field] of [
+        ["Selections added", "selection_insert_count"],
+        ["Selections updated", "selection_update_count"],
+        ["Selections unchanged", "selection_unchanged_count"],
+        ...(isResults ? [
+            ["Scores added", "score_insert_count"],
+            ["Scores updated", "score_update_count"],
+            ["Scores unchanged", "score_unchanged_count"]
+        ] : []),
+        ["Chips added", "chip_insert_count"],
+        ["Chips updated", "chip_update_count"],
+        ["Chip removals", "chip_removal_count"]
+    ]) {
+        card(label, imported?.[field] ?? preview[field]);
+    }
+
+    if (job.mode === "preview") {
+        const ready = preview.ready_to_import === true && preview.chip_removal_count === 0;
+        createImportResultMessage(summary,
+            ready ? (historical
+                ? "Historical preview. Read-only; run a new preview before importing."
+                : "Player data validated. Confirmation requires matching preview and current eligibility.")
+                : "Import blocked. Review validation errors and player details.", ready);
+
+        if (preview.chip_removal_count > 0) {
+            createImportResultMessage(summary,
+                "Import blocked: automatic removal of previously recorded chips is not permitted.", false);
+        }
+        for (const error of Array.isArray(preview.validation_errors)
+            ? preview.validation_errors : []) {
+            createImportResultMessage(summary, String(error), false);
+        }
+    } else if (imported) {
+        card("Players imported", imported.players_imported);
+        card("Import completed", formatScoreTimestamp(isResults
+            ? imported.results_last_imported_at : imported.selections_last_imported_at));
+        if (isResults) {
+            card("Publication status", imported.results_status);
+            card("Database gameweek", imported.current_gameweek);
+        }
+        createImportResultMessage(summary, isResults
+            ? "Final results import completed. Verify publication in Gameweek Scores."
+            : "Selections import completed. No final scores have been published by this operation.", true);
+    } else {
+        createImportResultMessage(summary,
+            "Import result unavailable. Refresh the dashboard to verify database state.", false);
+    }
+
+    renderGameweekImportPlayers(container, players, isResults);
+}
+
+function renderGameweekImportPlayers(container, players, isResults) {
+    const heading = document.createElement("h3");
+    heading.textContent = "Player Validation Results";
+    container.appendChild(heading);
+    if (!players.length) {
+        const message = document.createElement("p");
+        message.textContent = "No individual player results are available.";
+        container.appendChild(message);
+        return;
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-container";
+    const table = document.createElement("table");
+    table.className = "import-player-results-table";
+    const thead = document.createElement("thead");
+    const tr = document.createElement("tr");
+    const columns = [
+        "Player", "Status", "Original captain", "Vice-captain", "Selection change",
+        ...(isResults ? [
+            "FPL points", "Transfer cost", "Effective captain",
+            "Captain points", "Multiplier", "Score change"
+        ] : []),
+        "Chip", "Details"
+    ];
+    const numeric = new Set(["FPL points", "Transfer cost", "Captain points", "Multiplier"]);
+    for (const column of columns) {
+        const th = document.createElement("th");
+        th.textContent = column;
+        th.scope = "col";
+        if (numeric.has(column)) th.classList.add("import-player-number");
+        tr.appendChild(th);
+    }
+    thead.appendChild(tr);
+
+    const tbody = document.createElement("tbody");
+    for (const player of players) {
+        const row = document.createElement("tr");
+        const cell = (value, css = "") => createScoreCell(row, value ?? "-", css);
+        const ready = player.status === "ready";
+        const blocked = player.chip_action === "remove";
+        const selection = player.selection;
+        const captain = player.captain;
+        const score = player.score;
+        cell(player.name, "import-player-name");
+        cell(blocked ? "Blocked" : formatImportJobStage(player.status),
+            blocked || player.status === "skipped" ? "import-player-warning" :
+            ready ? "import-player-ready" : "import-player-failed");
+        if (blocked || player.status === "skipped") row.classList.add("import-player-warning-row");
+        else if (!ready) row.classList.add("import-player-failed-row");
+        cell(selection?.selected_captain_name);
+        cell(selection?.selected_vice_captain_name);
+        cell(formatImportJobStage(player.selection_action));
+        if (isResults) {
+            cell(score?.fpl_points, "import-player-number");
+            cell(score?.transfer_cost, "import-player-number");
+            cell(captain?.captain_name);
+            cell(captain?.captain_points, "import-player-number");
+            cell(captain?.captain_multiplier, "import-player-number");
+            cell(formatImportJobStage(player.score_action));
+        }
+        const chip = selection?.chip ?? "-";
+        const previous = player.previous_chip ?? "-";
+        const chipDescriptions = {
+            none: "-",
+            unchanged: `${chip} (Unchanged)`,
+            insert: `${chip} (New)`,
+            update: `${previous} -> ${chip}`,
+            remove: `${previous} (Removal blocked)`
+        };
+        cell(chipDescriptions[player.chip_action] ?? "-", blocked ? "import-player-warning" : "");
+        cell(player.message || "-", "import-player-details");
+        tbody.appendChild(row);
+    }
+    table.append(thead, tbody);
+    wrapper.appendChild(table);
+    container.appendChild(wrapper);
 }
 
 
@@ -2546,6 +2681,14 @@ async function recoverActiveImportJob() {
         if (job) {
 
             activeImportJob = job;
+
+            if (Object.hasOwn(IMPORT_WORKFLOWS, job.job_type) &&
+                job.season_id === scorePageSeason.id &&
+                Number.isInteger(job.gameweek) && job.gameweek >= 1 &&
+                job.gameweek <= scorePageSeason.totalGameweeks) {
+                document.getElementById(IMPORT_WORKFLOWS[job.job_type].selector)
+                    .value = String(job.gameweek);
+            }
 
             invalidateImportPreviews();
 
